@@ -154,6 +154,10 @@ Use the recorded candidate commit. If Simon still needs to checkpoint the work, 
 
 Older Worker invocations that used Simon's sandbox wrapper require the prior binary or manual reconciliation. Before checking Git, adoption records `adoption_checking`. If checking fails or is interrupted, reconcile the processes and external effects and repeat the adoption command with `--reconcile-check`. Adoption relies on local records and the same user trust boundary.
 
+## Continue from a parent run
+
+To carry accepted work into a revised workflow, add a `[continuation]` reuse contract (parent workflow name; per entry an id, the parent's source stage, this workflow's target stage, a tracked path and a frozen schema). Reused paths must be listed in the target stage's `inputs` and in `frozen_project_files`. Such a workflow is created with `simon-says continue preview` then `continue create`, never `run`. See [continuation](../design/continuation.md) for rules, limits and commands.
+
 ## Project files and run context
 
 The engine validates mechanics and routes the Reviewer's decision; it does not decide whether that judgment is correct. Input files must be committed in the baseline or created and accepted by a previous stage. Template instructions and schemas are frozen in the run snapshot, not reread from the original template during execution. See the README's trust boundary before running untrusted code.

@@ -17,7 +17,7 @@ Vision → Scope → Architecture → Template → Agents/contracts → Git → 
 
 ## Document map
 
-- `design/` contains the proposed architecture, workflow design, and the current recovery guide.
+- `design/` contains the proposed architecture, workflow design, the current recovery guide and [continuation](design/continuation.md) of a stopped run in a linked successor.
 - `implementation/`: work breakdown, acceptance, and deliberate unresolved issues.
 - `examples/`: illustrative domain applications; do **not** treat sketches as an implemented parser contract.
 - `decisions/`: short records separating accepted choices from recommended defaults.

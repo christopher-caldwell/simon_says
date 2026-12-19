@@ -261,8 +261,13 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
         .filter(|e| e["event"] == "controller_started")
         .count();
     let current = actions.iter().find(|a| a["current"] == true).cloned();
+    let continuation = RunStore::read_verified(&root)
+        .ok()
+        .and_then(|(_, snapshot)| snapshot.continuation)
+        .and_then(|lineage| serde_json::to_value(lineage).ok());
     Ok(json!({
         "schema": 1,
+        "continuation": continuation,
         "observed_at_unix": now(),
         "run_dir": root,
         "run_id": record.run_id,
@@ -410,6 +415,26 @@ pub fn render(view: &Value) -> String {
         s["review_cycles"], s["stage_transitions"], s["approvals"],
     ));
     out.push_str(&format!("liveness: {}\n", opt(&view["liveness"])));
+    if let Some(c) = view["continuation"].as_object() {
+        out.push_str(&format!(
+            "continuation of {} (digest {}) at checkpoint {} workflow {}; reason: {}\n",
+            opt(&c["parent_run_id"]),
+            opt(&c["parent_snapshot_digest"]),
+            short(&c["checkpoint"]),
+            opt(&c["parent_workflow"]),
+            excerpt(c["reason"].as_str().unwrap_or("")),
+        ));
+        for e in c["evidence"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "  reused evidence {}: {} blob={} sha256={} -> stage {}\n",
+                opt(&e["id"]),
+                opt(&e["path"]),
+                short(&e["blob_oid"]),
+                short(&e["sha256"]),
+                opt(&e["target_stage"]),
+            ));
+        }
+    }
     if let Some(reason) = s["stop_reason"].as_str() {
         out.push_str(&format!("stop reason: {}\n", excerpt(reason)));
     }

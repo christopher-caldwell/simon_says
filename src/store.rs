@@ -185,6 +185,10 @@ impl RunStore {
         Err(last_error.expect("at least one status read"))
             .context("could not read a coherent, verified run status")
     }
+    /// Read state and its digest-verified snapshot without taking the run lock.
+    pub fn read_verified(root: &Path) -> Result<(RunRecord, Snapshot)> {
+        read_records(&root.canonicalize().context("run directory not found")?)
+    }
     pub fn load(&self) -> Result<(RunRecord, Snapshot)> {
         self.verify_lock()?;
         read_records(&self.root)

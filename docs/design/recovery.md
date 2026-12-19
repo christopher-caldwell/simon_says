@@ -39,6 +39,10 @@ Limits: macOS, same user. Confirmation covers only the action's process group. D
 | `adoption_checking` after an interruption | Reconcile the interrupted check before retrying the adoption command with `--reconcile-check`. |
 | `complete` | Read the outputs in `worktree/`. Use `cleanup-reviews` if you want to remove completed, clean review worktrees. |
 
+## Continue in a linked successor run
+
+When the stopped run's workflow needs a new stage or repair path, `simon-says continue preview` and `continue create` start a new, independent run from the parent's verified accepted checkpoint and selected evidence. The parent is not changed or completed, and nothing but that evidence and the original run context is inherited. The parent must be `stopped` or `ready`, with no process holding its lock; reconcile uncertain states first. An interrupted creation is finished with `recover-init`. See [continuation](continuation.md).
+
 ## Review, blockers, and response failures
 
 A completing Worker advances after Simon checks its checkpoint and declared outputs. If the stage has a Reviewer, that Reviewer inspects the exact candidate first. A `changes_required` result sends the review report back to the Worker in the same stage. The stage's `max_review_cycles` limits this loop.
