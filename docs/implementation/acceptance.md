@@ -11,8 +11,13 @@
 | Missing instruction/schema/profile | Prelaunch validation failure |
 | Unreachable terminal or unsupported cycle | Prelaunch validation failure |
 | Invalid or escaping file path | Prelaunch validation failure |
+| Run directory inside source Git common directory | Reject before creating the run, even when the Git directory is separate from the source checkout |
 | Live template modified after initialization | Running instance still uses frozen snapshot or refuses altered authority; never silently switches |
+| Original run context modified or removed after initialization | All roles and retries receive the same frozen original task; the digest changes if stored context changes |
+| Approval required after review | Stop for explicit approval bound to a unique review ID, accepted commit and frozen digest; no later stage runs first |
+| Approval verification interrupted | Persist uncertain checking state; refuse replay until explicit recovery |
 | Declared JSON Schema violated | Mechanical gate fails; no Reviewer pass/next stage |
+| Protected prior-stage input altered | Deny direct action writes and reject changed blob or mode before review; ordinary inputs remain editable unless protected |
 
 ## Execution
 
@@ -22,12 +27,17 @@
 | Command Worker | Produces envelope and candidate Git commit satisfying same protocol |
 | Agent Worker | Uses exact configured adapter/model/effort/profile and records receipt |
 | Reviewer starts | Inspects exact submitted commit in clean detached review environment |
-| Reviewer pass | Accepts stage and follows declared `on_pass` |
+| Reviewer pass | Accepts stage and follows declared `on_pass` or the reviewed declared route label |
+| Reported issue dispatches an authored role | A reviewed issue selects a frozen route to the configured repair role; the accepted repair can route back to verification without Rust domain logic |
+| Conditional route invalid or missing | Fail closed; never dispatch an undeclared destination |
+| Workflow transition budget exhausted | Stop durably before dispatching additional work; reset cannot extend the limit |
+| Routed approval | Persist the reviewed route through restart and reject altered route or review evidence |
 | Reviewer requests changes | Same-stage Worker gets original contract, exact feedback, and candidate lineage |
 | Reviewer repeats changes past configured limit | Durable bounded stop with inspectable evidence |
 | Reviewer wrong inspected commit | Fail closed; no stage advancement |
 | Invalid action ID/outcome/JSON | Fail closed with reset-required or equivalent mechanically safe stop |
 | Wrong Git HEAD, non-descendant commit, dirty candidate | Fail closed and retain last safe checkpoint |
+| Worker leaves an ignored file in its managed checkout | Reject the candidate before review; preserve the file for explicit reconciliation and never affect ignored files in the source checkout |
 | Required output omitted | Fail closed before review or transition |
 
 ## Recovery
@@ -43,6 +53,7 @@
 | Resume valid ready state | Starts correct next action without consulting chat history |
 | Reset | Verifies controlled worktree and checkpoint before destructive action; refuses unsafe checkout |
 | Unknown external side effect during crash | Does not claim rollback or automatically replay without operator decision |
+| Git filter or checkout hangs | Bounded process-group timeout; preflight reports no run was created, while interrupted checkout/action remains durably uncertain and is never replayed automatically |
 
 ## Regression and proof of generality
 

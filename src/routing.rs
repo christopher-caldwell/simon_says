@@ -1,0 +1,479 @@
+//! Pure transition logic; execution and checkpoint checks are in the controller.
+use crate::Workflow;
+use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    Worker,
+    Reviewer,
+    Unblocker,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Initializing,
+    Ready,
+    Preparing,
+    Running,
+    Stopped,
+    AwaitingApproval,
+    ApprovalChecking,
+    AdoptionChecking,
+    Complete,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Response {
+    pub action_id: String,
+    pub outcome: String,
+    #[serde(deserialize_with = "deserialize_report")]
+    pub report: String,
+    pub candidate_commit: Option<String>,
+    pub inspected_commit: Option<String>,
+    /// A declared route label, selected by the configured gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+}
+// Reports are opaque feedback. Preserve structured objects as JSON text; routing
+// never interprets their fields. All identity and outcome checks remain strict.
+fn deserialize_report<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(value) => Ok(value),
+        serde_json::Value::Object(value) if !value.is_empty() => {
+            serde_json::to_string(&value).map_err(D::Error::custom)
+        }
+        _ => Err(D::Error::custom(
+            "report must be a string or nonempty JSON object",
+        )),
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    pub approval_id: String,
+    pub review_action: String,
+    pub stage: String,
+    pub commit: String,
+    pub snapshot_digest: String,
+    pub approved_at_unix: u64,
+    pub note: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingApproval {
+    pub approval_id: String,
+    pub stage: String,
+    pub review_action: String,
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub from_stage: String,
+    pub to_stage: String,
+    pub reviewed_commit: String,
+    pub review_action: String,
+    pub selected_route: Option<String>,
+    /// The completed role's report, supplied to the next role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// Review feedback, when the workflow chose to review the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_report: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct State {
+    pub stage: String,
+    pub gate: Gate,
+    pub status: Status,
+    pub action_id: Option<String>,
+    pub accepted_commit: String,
+    pub candidate_commit: Option<String>,
+    /// Route proposed by the Worker for the current candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_route: Option<String>,
+    /// Report belonging to the current candidate, including during review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_report: Option<String>,
+    pub feedback: Vec<String>,
+    pub review_cycles: u32,
+    pub unblock_origin: Option<Gate>,
+    pub unblock_used: bool,
+    pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
+    #[serde(default)]
+    pub pending_approval: Option<PendingApproval>,
+    /// Cumulative accepted transitions; never reset during correction or reset.
+    #[serde(default)]
+    pub stage_transitions: u32,
+    #[serde(default)]
+    pub last_transition: Option<Transition>,
+}
+impl State {
+    pub fn new(workflow: &Workflow, baseline: String) -> Self {
+        Self {
+            stage: workflow.start.clone(),
+            gate: Gate::Worker,
+            status: Status::Ready,
+            action_id: None,
+            accepted_commit: baseline,
+            candidate_commit: None,
+            candidate_route: None,
+            candidate_report: None,
+            feedback: vec![],
+            review_cycles: 0,
+            unblock_origin: None,
+            unblock_used: false,
+            stop_reason: None,
+            approvals: Vec::new(),
+            pending_approval: None,
+            stage_transitions: 0,
+            last_transition: None,
+        }
+    }
+    pub fn start(&mut self, action_id: String) -> Result<()> {
+        ensure!(
+            self.status == Status::Ready
+                || (self.status == Status::Preparing
+                    && self.action_id.as_deref() == Some(action_id.as_str())),
+            "action can only start from ready or matching preparation"
+        );
+        ensure!(!action_id.trim().is_empty(), "empty action identity");
+        self.action_id = Some(action_id);
+        self.status = Status::Running;
+        Ok(())
+    }
+    /// The caller MUST verify Git and output mechanics before applying a complete or pass result.
+    /// This pure function does not verify commits, artifacts, persistence or action isolation.
+    pub fn apply(&mut self, workflow: &Workflow, response: Response) -> Result<()> {
+        ensure!(
+            self.status == Status::Running,
+            "response requires running action"
+        );
+        ensure!(
+            self.action_id.as_deref() == Some(response.action_id.as_str()),
+            "action identity mismatch"
+        );
+        ensure!(!response.report.trim().is_empty(), "empty action report");
+        let stage = workflow
+            .stages
+            .get(&self.stage)
+            .ok_or_else(|| anyhow::anyhow!("unknown current stage"))?;
+        let worker_selects = stage.worker_selects_route();
+        let destination =
+            if self.gate == Gate::Worker && response.outcome == "complete" && worker_selects {
+                let label = response
+                    .route
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("worker complete requires a declared route"))?;
+                ensure!(
+                    stage.routes.contains_key(label),
+                    "unknown worker route {label:?}"
+                );
+                None
+            } else if self.gate == Gate::Reviewer && response.outcome == "pass" {
+                if stage.routes.is_empty() {
+                    ensure!(
+                        response.route.is_none(),
+                        "route is not declared for this stage"
+                    );
+                    Some(stage.on_pass.clone())
+                } else {
+                    let label = if worker_selects {
+                        ensure!(
+                            response.route.is_none(),
+                            "reviewer cannot select a worker route"
+                        );
+                        self.candidate_route
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("candidate route missing"))?
+                    } else {
+                        response.route.as_ref().ok_or_else(|| {
+                            anyhow::anyhow!("reviewer pass requires a declared route")
+                        })?
+                    };
+                    Some(
+                        stage
+                            .routes
+                            .get(label)
+                            .ok_or_else(|| anyhow::anyhow!("unknown route {label:?}"))?
+                            .clone(),
+                    )
+                }
+            } else {
+                ensure!(
+                    response.route.is_none(),
+                    "route is not allowed for this action"
+                );
+                None
+            };
+        match (self.gate, response.outcome.as_str()) {
+            (Gate::Worker, "complete") => {
+                let commit = response
+                    .candidate_commit
+                    .as_deref()
+                    .filter(|c| !c.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("worker complete requires candidate commit"))?;
+                ensure!(
+                    response.inspected_commit.is_none(),
+                    "worker cannot report inspected commit"
+                );
+                self.candidate_commit = Some(commit.to_owned());
+                self.candidate_route = response.route.clone();
+                self.candidate_report = Some(response.report.clone());
+                self.feedback.push(response.report);
+                self.unblock_used = false;
+                if stage.reviewer.is_empty() {
+                    let route = self.candidate_route.take();
+                    let next = match &route {
+                        Some(label) => stage.routes.get(label).expect("validated route"),
+                        None => &stage.on_pass,
+                    };
+                    self.accepted_commit = self.candidate_commit.take().unwrap();
+                    self.advance(workflow, next, &response.action_id, route.as_deref());
+                } else {
+                    self.gate = Gate::Reviewer;
+                }
+            }
+            (Gate::Reviewer, "pass" | "changes_required" | "blocked") => {
+                ensure!(
+                    response.candidate_commit.is_none()
+                        || (self.candidate_commit.is_some()
+                            && response.candidate_commit == self.candidate_commit),
+                    "reviewer cannot nominate a different candidate"
+                );
+                ensure!(
+                    response.inspected_commit.as_deref() == self.candidate_commit.as_deref()
+                        && self.candidate_commit.is_some(),
+                    "review did not inspect candidate"
+                );
+                self.feedback.push(response.report);
+                match response.outcome.as_str() {
+                    "pass" => {
+                        let selected_route = if worker_selects {
+                            self.candidate_route.take()
+                        } else {
+                            response.route.clone()
+                        };
+                        self.accepted_commit = self.candidate_commit.take().unwrap();
+                        let next = destination.as_deref().unwrap();
+                        // Do not ask for approval if no authorized transition
+                        // can follow it. The reviewed checkpoint remains safe.
+                        if let Some(reason) = self.transition_block_reason(workflow, next) {
+                            self.status = Status::Stopped;
+                            self.stop_reason = Some(reason.into());
+                        } else if stage.approval_required {
+                            self.pending_approval = Some(PendingApproval {
+                                approval_id: uuid::Uuid::new_v4().to_string(),
+                                stage: self.stage.clone(),
+                                review_action: response.action_id.clone(),
+                                commit: self.accepted_commit.clone(),
+                                route: selected_route.clone(),
+                            });
+                            self.status = Status::AwaitingApproval;
+                        } else {
+                            self.advance(
+                                workflow,
+                                next,
+                                &response.action_id,
+                                selected_route.as_deref(),
+                            );
+                        }
+                    }
+                    "changes_required" => {
+                        self.candidate_route = None;
+                        self.candidate_report = None;
+                        self.review_cycles += 1;
+                        if self.review_cycles >= stage.max_review_cycles {
+                            self.stop_reason = Some("review cycle limit reached".into());
+                            self.status = Status::Stopped;
+                        } else {
+                            self.gate = Gate::Worker;
+                            self.unblock_used = false;
+                        }
+                    }
+                    _ => self.block(!stage.unblocker.is_empty()),
+                }
+            }
+            (Gate::Worker, "blocked") => {
+                ensure!(
+                    response.candidate_commit.is_none() && response.inspected_commit.is_none(),
+                    "blocked worker cannot report commits"
+                );
+                self.feedback.push(response.report);
+                self.block(!stage.unblocker.is_empty());
+            }
+            (Gate::Unblocker, "retry" | "blocked") => {
+                ensure!(
+                    response.candidate_commit.is_none() && response.inspected_commit.is_none(),
+                    "unblocker cannot report commits"
+                );
+                let origin = self
+                    .unblock_origin
+                    .ok_or_else(|| anyhow::anyhow!("missing unblock origin"))?;
+                self.feedback.push(response.report);
+                if response.outcome == "retry" {
+                    self.gate = origin;
+                    self.unblock_origin = None;
+                } else {
+                    self.status = Status::Stopped;
+                    self.stop_reason = Some("unblocker blocked".into());
+                }
+            }
+            _ => anyhow::bail!("invalid outcome for gate"),
+        }
+        self.action_id = None;
+        if self.status == Status::Running {
+            self.status = Status::Ready;
+        }
+        Ok(())
+    }
+    /// Record an explicit approval of the exact reviewed checkpoint and continue the frozen route.
+    pub fn approve(
+        &mut self,
+        workflow: &Workflow,
+        commit: &str,
+        digest: &str,
+        approval_id: &str,
+        approved_at_unix: u64,
+        note: Option<String>,
+    ) -> Result<()> {
+        ensure!(
+            self.status == Status::ApprovalChecking,
+            "approval is not being checked"
+        );
+        let pending = self
+            .pending_approval
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("pending approval identity missing"))?;
+        ensure!(
+            pending.approval_id == approval_id
+                && pending.stage == self.stage
+                && pending.commit == commit,
+            "approval identity does not match pending review"
+        );
+        ensure!(
+            self.accepted_commit == commit,
+            "approval commit does not match accepted checkpoint"
+        );
+        ensure!(!digest.is_empty(), "approval requires workflow identity");
+        let stage = workflow
+            .stages
+            .get(&self.stage)
+            .ok_or_else(|| anyhow::anyhow!("unknown current stage"))?;
+        ensure!(
+            stage.approval_required,
+            "current stage does not require approval"
+        );
+        let next = if stage.routes.is_empty() {
+            ensure!(pending.route.is_none(), "unexpected pending route");
+            stage.on_pass.clone()
+        } else {
+            let route = pending
+                .route
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("pending route missing"))?;
+            stage
+                .routes
+                .get(route)
+                .ok_or_else(|| anyhow::anyhow!("pending route is not declared"))?
+                .clone()
+        };
+        let review_action = pending.review_action.clone();
+        let route = pending.route.clone();
+        self.approvals.push(Approval {
+            approval_id: pending.approval_id.clone(),
+            review_action: pending.review_action.clone(),
+            stage: self.stage.clone(),
+            commit: commit.to_owned(),
+            snapshot_digest: digest.to_owned(),
+            approved_at_unix,
+            note,
+        });
+        self.pending_approval = None;
+        self.advance(workflow, &next, &review_action, route.as_deref());
+        Ok(())
+    }
+    /// Check identically before requesting approval and before dispatching.
+    fn transition_block_reason(&self, workflow: &Workflow, next: &str) -> Option<&'static str> {
+        if workflow
+            .max_stage_transitions
+            .is_some_and(|max| self.stage_transitions >= max)
+        {
+            return Some("workflow stage transition limit reached");
+        }
+        let Some(count) = self.stage_transitions.checked_add(1) else {
+            return Some("workflow stage transition counter overflow");
+        };
+        // A nonterminal stage cannot ever finish if entering it uses the last
+        // available transition. Stop at its predecessor before dispatching any
+        // more work or external side effects. Completion may use the last one.
+        if next != "complete"
+            && workflow
+                .max_stage_transitions
+                .is_some_and(|max| count >= max)
+        {
+            return Some("workflow stage transition limit reached");
+        }
+        None
+    }
+    fn advance(
+        &mut self,
+        workflow: &Workflow,
+        next: &str,
+        review_action: &str,
+        route: Option<&str>,
+    ) {
+        if let Some(reason) = self.transition_block_reason(workflow, next) {
+            self.status = Status::Stopped;
+            self.stop_reason = Some(reason.into());
+            return;
+        }
+        self.stage_transitions += 1; // overflow checked by transition_block_reason
+        self.last_transition = Some(Transition {
+            from_stage: self.stage.clone(),
+            to_stage: next.to_owned(),
+            reviewed_commit: self.accepted_commit.clone(),
+            review_action: review_action.to_owned(),
+            selected_route: route.map(str::to_owned),
+            report: self.candidate_report.take(),
+            review_report: if self.gate == Gate::Reviewer {
+                self.feedback.last().cloned()
+            } else {
+                None
+            },
+        });
+        if next == "complete" {
+            self.status = Status::Complete;
+        } else {
+            self.stage = next.to_owned();
+            self.gate = Gate::Worker;
+            self.review_cycles = 0;
+            self.feedback.clear();
+            self.unblock_used = false;
+            self.status = Status::Ready;
+        }
+    }
+    fn block(&mut self, has_unblocker: bool) {
+        if !has_unblocker {
+            self.status = Status::Stopped;
+            self.stop_reason = Some("action blocked; no unblocker configured".into());
+        } else if self.unblock_used {
+            self.status = Status::Stopped;
+            self.stop_reason = Some("repeated block after retry".into());
+        } else {
+            self.unblock_used = true;
+            self.unblock_origin = Some(self.gate);
+            self.gate = Gate::Unblocker;
+        }
+    }
+}
