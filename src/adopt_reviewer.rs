@@ -118,6 +118,13 @@ pub fn adopt(
         .map(|p| snapshot.files.get(p).context("frozen profile missing"))
         .transpose()?;
     let mut expected_packet = json!({"scratch_env":env, "schema_version":1, "run_id":record.run_id, "action_id":expected_action, "template_digest":snapshot.sha256, "workflow_purpose":workflow.purpose, "run_context":snapshot.run_context, "stage":record.state.stage, "gate":Gate::Reviewer, "role":stage.reviewer, "baseline_commit":record.state.accepted_commit, "candidate_commit":record.state.candidate_commit, "inputs":stage.inputs, "protected_inputs":stage.protected_inputs, "outputs":stage.outputs, "output_schema":stage.output_schema.as_ref().and_then(|p| snapshot.files.get(p)), "instructions":instructions, "profile":profile, "feedback":record.state.feedback, "unblock_origin":record.state.unblock_origin, "review_routes":stage.routes.keys().collect::<Vec<_>>(), "last_transition":record.state.last_transition, "review_worktree":review});
+    crate::continuation::extend_packet(
+        &mut expected_packet,
+        &snapshot,
+        &worker.path,
+        crate::store::recovery_commit(&record.state),
+        &record.state.stage,
+    )?;
     if stage.route_selector.as_deref() == Some("worker") {
         expected_packet["review_routes"] = Value::Null;
         expected_packet["candidate_route"] = json!(record.state.candidate_route);

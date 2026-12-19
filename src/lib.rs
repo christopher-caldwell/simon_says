@@ -24,6 +24,33 @@ pub struct Workflow {
     pub frozen_project_files: Vec<String>,
     pub roles: BTreeMap<String, Role>,
     pub stages: BTreeMap<String, Stage>,
+    /// Optional frozen contract that lets a run continue from a parent's accepted evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<ContinuationContract>,
+}
+/// Declares which accepted evidence of one named parent workflow this workflow may reuse.
+/// A workflow with this table can only be started with `continue create`, never `run`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuationContract {
+    /// Exact name of the parent workflow whose runs may be continued.
+    pub parent_workflow: String,
+    pub reuse: Vec<ReuseEntry>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReuseEntry {
+    /// Operator-selectable identifier.
+    pub id: String,
+    /// Parent stage whose accepted transition produced the evidence.
+    pub source_stage: String,
+    /// Stage of this workflow that consumes it; must list `path` in `inputs`.
+    pub target_stage: String,
+    /// Tracked path, identical in the parent checkpoint and this run. It must also be a
+    /// frozen project file, so no stage can change it.
+    pub path: String,
+    /// Frozen draft-07 schema; must be byte-identical to the parent source stage's output schema.
+    pub schema: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,7 +118,40 @@ pub struct Snapshot {
     pub files: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_context: Option<String>,
+    /// Verified link to a parent run's accepted checkpoint; part of the authority digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<Lineage>,
     pub sha256: String,
+}
+/// Identity of one reused, verified evidence file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceBinding {
+    pub id: String,
+    pub source_stage: String,
+    pub target_stage: String,
+    pub path: String,
+    pub schema: String,
+    pub mode: String,
+    pub blob_oid: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+/// What an operator affirmed when creating a linked successor run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Lineage {
+    pub schema_version: u32,
+    pub parent_run_id: String,
+    /// Canonical location of the parent run, so same-named parents stay distinguishable.
+    pub parent_run_dir: std::path::PathBuf,
+    pub parent_snapshot_digest: String,
+    pub parent_workflow: String,
+    pub checkpoint: String,
+    pub reason: String,
+    /// Digest of the parent's frozen run context, which the successor repeats verbatim.
+    pub context_sha256: Option<String>,
+    pub evidence: Vec<EvidenceBinding>,
 }
 
 fn identifier(s: &str) -> bool {
@@ -255,6 +315,51 @@ impl Workflow {
             );
         }
         let mut refs = BTreeSet::new();
+        if let Some(contract) = &w.continuation {
+            ensure!(
+                identifier(&contract.parent_workflow),
+                "continuation parent_workflow is invalid"
+            );
+            ensure!(
+                (1..=16).contains(&contract.reuse.len()),
+                "continuation needs 1..=16 reuse entries"
+            );
+            let (mut ids, mut paths) = (BTreeSet::new(), BTreeSet::new());
+            for entry in &contract.reuse {
+                ensure!(
+                    identifier(&entry.id) && identifier(&entry.source_stage),
+                    "continuation reuse entry {:?}: invalid id or source_stage",
+                    entry.id
+                );
+                ensure!(
+                    ids.insert(&entry.id) && paths.insert(&entry.path),
+                    "continuation reuse entries must have unique ids and paths: {}",
+                    entry.id
+                );
+                validate_relative_path(&entry.path)
+                    .with_context(|| format!("continuation reuse {}", entry.id))?;
+                ensure!(
+                    !entry.path.chars().any(|c| c.is_control()),
+                    "continuation path contains control characters"
+                );
+                let target = w.stages.get(&entry.target_stage).with_context(|| {
+                    format!("continuation reuse {}: unknown target_stage", entry.id)
+                })?;
+                ensure!(
+                    target.inputs.contains(&entry.path),
+                    "continuation reuse {}: target stage must list {} in inputs",
+                    entry.id,
+                    entry.path
+                );
+                ensure!(
+                    w.frozen_project_files.contains(&entry.path),
+                    "continuation reuse {}: {} must be a frozen_project_file so reused evidence cannot change",
+                    entry.id,
+                    entry.path
+                );
+                refs.insert(entry.schema.clone());
+            }
+        }
         for (name, role) in &w.roles {
             ensure!(identifier(name), "invalid role name {name:?}");
             validate_scratch_env(&role.scratch_env).with_context(|| format!("role {name}"))?;
@@ -491,6 +596,9 @@ impl Workflow {
             if w.stages
                 .values()
                 .any(|s| s.output_schema.as_ref() == Some(&name))
+                || w.continuation
+                    .as_ref()
+                    .is_some_and(|c| c.reuse.iter().any(|e| e.schema == name))
             {
                 let schema: serde_json::Value = serde_json::from_str(&content)
                     .with_context(|| format!("invalid JSON schema {name}"))?;
@@ -559,7 +667,12 @@ fn validate_schema(schema: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-fn digest(template: &str, files: &BTreeMap<String, String>, run_context: Option<&str>) -> String {
+fn digest(
+    template: &str,
+    files: &BTreeMap<String, String>,
+    run_context: Option<&str>,
+    continuation: Option<&Lineage>,
+) -> String {
     let mut hash = Sha256::new();
     for (name, content) in
         std::iter::once(("", template)).chain(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -573,6 +686,12 @@ fn digest(template: &str, files: &BTreeMap<String, String>, run_context: Option<
         hash.update(b"\xffsimon-run-context-v1\0");
         hash.update((context.len() as u64).to_be_bytes());
         hash.update(context.as_bytes());
+    }
+    if let Some(lineage) = continuation {
+        let bytes = serde_json::to_vec(lineage).expect("lineage serializes");
+        hash.update(b"\xffsimon-continuation-v1\0");
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(&bytes);
     }
     format!("{:x}", hash.finalize())
 }
@@ -592,12 +711,13 @@ impl Snapshot {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
         )?;
-        let sha256 = digest(&template, &files, None);
+        let sha256 = digest(&template, &files, None, None);
         Ok(Self {
             schema_version: 1,
             template,
             files,
             run_context: None,
+            continuation: None,
             sha256,
         })
     }
@@ -638,13 +758,36 @@ impl Snapshot {
             "run context must be nonempty and at most 32 KiB"
         );
         self.run_context = Some(content);
-        self.sha256 = digest(&self.template, &self.files, self.run_context.as_deref());
+        self.sha256 = digest(
+            &self.template,
+            &self.files,
+            self.run_context.as_deref(),
+            self.continuation.as_ref(),
+        );
         Ok(self)
+    }
+    /// Repeat the parent's frozen context verbatim and bind the verified lineage.
+    pub fn with_lineage(mut self, run_context: Option<String>, lineage: Lineage) -> Self {
+        self.run_context = run_context;
+        self.continuation = Some(lineage);
+        self.sha256 = digest(
+            &self.template,
+            &self.files,
+            self.run_context.as_deref(),
+            self.continuation.as_ref(),
+        );
+        self
     }
     pub fn verify(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unsupported snapshot version");
         ensure!(
-            self.sha256 == digest(&self.template, &self.files, self.run_context.as_deref()),
+            self.sha256
+                == digest(
+                    &self.template,
+                    &self.files,
+                    self.run_context.as_deref(),
+                    self.continuation.as_ref()
+                ),
             "snapshot integrity mismatch"
         );
         Ok(())
@@ -682,6 +825,8 @@ pub mod artifact;
 pub mod provider;
 
 pub mod git;
+
+pub mod continuation;
 
 pub mod adopt_reviewer;
 pub mod adopt_worker;

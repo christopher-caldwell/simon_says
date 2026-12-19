@@ -128,6 +128,54 @@ pub fn tracked_blob(repo: &Path, commit: &str, path: &str) -> Result<Vec<u8>> {
     git(repo, &["cat-file", "blob", &identity.oid])
 }
 
+/// Largest reused evidence file; bounds packet size and validation cost.
+pub const MAX_EVIDENCE_BYTES: usize = 1024 * 1024;
+
+/// Mode, Git blob ID and bytes of a regular tracked file in a specific commit.
+pub fn evidence_blob(repo: &Path, commit: &str, path: &str) -> Result<(String, String, Vec<u8>)> {
+    exact_commit(repo, commit)?;
+    let identity = regular_blob_identity(repo, commit, path)?;
+    let bytes = git(repo, &["cat-file", "blob", &identity.oid])?;
+    ensure!(
+        bytes.len() <= MAX_EVIDENCE_BYTES,
+        "evidence {path} exceeds {MAX_EVIDENCE_BYTES} bytes"
+    );
+    Ok((identity.mode, identity.oid, bytes))
+}
+/// Re-read bound evidence from a commit and require its exact recorded identity.
+pub fn verified_evidence(
+    repo: &Path,
+    commit: &str,
+    binding: &crate::EvidenceBinding,
+) -> Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let (mode, oid, bytes) = evidence_blob(repo, commit, &binding.path)?;
+    ensure!(
+        mode == binding.mode
+            && oid == binding.blob_oid
+            && bytes.len() as u64 == binding.bytes
+            && format!("{:x}", Sha256::digest(&bytes)) == binding.sha256,
+        "evidence {} no longer matches its bound identity",
+        binding.path
+    );
+    Ok(bytes)
+}
+/// Validate JSON bytes against draft-07 schema text.
+pub fn validate_json(schema_text: &str, bytes: &[u8], label: &str) -> Result<()> {
+    let schema: serde_json::Value = serde_json::from_str(schema_text)?;
+    let compiled = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft7)
+        .compile(&schema)
+        .map_err(|e| anyhow::anyhow!("schema: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).with_context(|| format!("{label} is not JSON"))?;
+    if let Err(errors) = compiled.validate(&value) {
+        let messages: Vec<_> = errors.take(10).map(|e| e.to_string()).collect();
+        bail!("{label} violates schema: {}", messages.join("; "));
+    };
+    Ok(())
+}
+
 pub fn inputs(repo: &Path, commit: &str, stage: &Stage) -> Result<()> {
     for path in &stage.inputs {
         tracked_blob(repo, commit, path).with_context(|| format!("input {path}"))?;
@@ -142,17 +190,7 @@ pub fn outputs(repo: &Path, commit: &str, stage: &Stage, snapshot: &Snapshot) ->
                 .files
                 .get(schema_path)
                 .context("frozen schema missing")?;
-            let schema: serde_json::Value = serde_json::from_str(schema_text)?;
-            let compiled = jsonschema::JSONSchema::options()
-                .with_draft(jsonschema::Draft::Draft7)
-                .compile(&schema)
-                .map_err(|e| anyhow::anyhow!("schema: {e}"))?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .with_context(|| format!("output {path} is not JSON"))?;
-            if let Err(errors) = compiled.validate(&value) {
-                let messages: Vec<_> = errors.take(10).map(|e| e.to_string()).collect();
-                bail!("output {path} violates schema: {}", messages.join("; "));
-            };
+            validate_json(schema_text, &bytes, &format!("output {path}"))?;
         }
     }
     Ok(())

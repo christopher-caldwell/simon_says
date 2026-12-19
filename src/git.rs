@@ -358,6 +358,10 @@ pub struct InitializationIntent {
     pub common_dir: PathBuf,
     pub run_root: PathBuf,
     pub baseline: String,
+    /// Set only for a continuation: the clean source HEAD at capture, because `baseline`
+    /// is then a verified accepted checkpoint from a parent run rather than HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_head: Option<String>,
     #[cfg(unix)]
     pub common_dev: u64,
     #[cfg(unix)]
@@ -371,13 +375,21 @@ pub enum InitializationPhase {
 }
 impl InitializationIntent {
     pub fn capture(repo: &Path, run_dir: &Path) -> Result<Self> {
+        Self::capture_at(repo, run_dir, None)
+    }
+    /// Like `capture`, but start from an explicit accepted checkpoint instead of HEAD.
+    pub fn capture_at(repo: &Path, run_dir: &Path, checkpoint: Option<&str>) -> Result<Self> {
         let source = canonical(Path::new(&git_text(
             repo,
             &["rev-parse", "--show-toplevel"],
         )?))?;
         clean(&source).context("source checkout must be clean")?;
-        let baseline = git_text(&source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-        exact_commit(&source, &baseline)?;
+        let head = git_text(&source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        exact_commit(&source, &head)?;
+        let (baseline, source_head) = match checkpoint {
+            Some(commit) => (exact_commit(&source, commit)?, Some(head)),
+            None => (head, None),
+        };
         let common_dir = canonical(Path::new(&git_text(
             &source,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -415,6 +427,7 @@ impl InitializationIntent {
             common_dir,
             run_root,
             baseline,
+            source_head,
             #[cfg(unix)]
             common_dev: metadata.0,
             #[cfg(unix)]
@@ -456,7 +469,7 @@ impl InitializationIntent {
         if require_clean {
             ensure!(
                 git_text(&self.source, &["rev-parse", "--verify", "HEAD^{commit}"])?
-                    == self.baseline,
+                    == *self.source_head.as_ref().unwrap_or(&self.baseline),
                 "source HEAD changed since initialization"
             );
             clean(&self.source).context("source checkout must still be clean")?;
@@ -609,6 +622,12 @@ impl Worktree {
             "review directory must be inside run directory and outside the worker checkout"
         );
         Self::create_at(self.source.clone(), review_dir, "worktree", candidate)
+    }
+    /// Require `commit` to be an exact commit descending from this run's baseline,
+    /// read-only, in the shared repository.
+    pub fn verify_accepted_commit(&self, commit: &str) -> Result<()> {
+        self.verify_owned()?;
+        ancestor(&self.source, &self.baseline, commit)
     }
     /// Fail closed if this record no longer points to the originally registered worktree.
     pub fn verify_owned(&self) -> Result<()> {

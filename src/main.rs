@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use simon_says::{controller, routing::Status};
 use std::path::PathBuf;
 #[derive(Parser)]
@@ -39,6 +39,11 @@ enum Command {
         /// Freeze this UTF-8 file as the original task context for every role.
         #[arg(long)]
         context: Option<PathBuf>,
+    },
+    /// Preview, then affirm, a new linked run from a parent's verified accepted checkpoint.
+    Continue {
+        #[command(subcommand)]
+        action: ContinueCommand,
     },
     /// Show durable state and the last safe checkpoint.
     Status { run_dir: PathBuf },
@@ -133,12 +138,63 @@ enum Command {
         reconcile_check: bool,
     },
 }
+#[derive(Args)]
+struct ContinueArgs {
+    /// Parent run directory; it is never modified.
+    #[arg(long)]
+    parent: PathBuf,
+    /// Revised workflow with a [continuation] reuse contract.
+    #[arg(long)]
+    template: PathBuf,
+    /// The parent's accepted checkpoint commit (state.accepted_commit).
+    #[arg(long)]
+    checkpoint: String,
+    /// Contract evidence id to reuse; repeat for several.
+    #[arg(long = "evidence", required = true)]
+    evidence: Vec<String>,
+    /// Why the continuation is being created.
+    #[arg(long)]
+    reason: String,
+}
+#[derive(Subcommand)]
+enum ContinueCommand {
+    /// Verify and show exactly what would be reused and what would run again. Creates nothing.
+    Preview(ContinueArgs),
+    /// Create the successor only if every expected value still matches the preview.
+    Create {
+        #[command(flatten)]
+        args: ContinueArgs,
+        /// New run directory outside the project checkout.
+        #[arg(long)]
+        run_dir: PathBuf,
+        #[arg(long)]
+        expected_parent_run: String,
+        #[arg(long)]
+        expected_parent_digest: String,
+        #[arg(long)]
+        expected_successor_digest: String,
+        #[arg(long)]
+        expected_plan: String,
+        /// Confirm the parent's processes exited and its external effects are reconciled.
+        #[arg(long)]
+        acknowledge_external_effects: bool,
+    },
+}
 fn print_result(record: simon_says::store::RunRecord) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&record)?);
     if record.state.status == Status::Stopped {
         bail!("workflow stopped; inspect the recorded reason")
     }
     Ok(())
+}
+fn request(args: &ContinueArgs) -> simon_says::continuation::Request<'_> {
+    simon_says::continuation::Request {
+        parent: &args.parent,
+        template: &args.template,
+        checkpoint: &args.checkpoint,
+        evidence: &args.evidence,
+        reason: &args.reason,
+    }
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
@@ -169,10 +225,48 @@ fn main() -> Result<()> {
             controller::initialize_with_context(&template, &project, &run_dir, context.as_deref())?;
             print_result(controller::execute(&run_dir)?)?;
         }
-        Command::Status { run_dir } => println!(
-            "{}",
-            serde_json::to_string_pretty(&controller::status(&run_dir)?)?
-        ),
+        Command::Continue { action } => match action {
+            ContinueCommand::Preview(args) => {
+                let request = request(&args);
+                let plan = simon_says::continuation::preview(&request)?;
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            }
+            ContinueCommand::Create {
+                args,
+                run_dir,
+                expected_parent_run,
+                expected_parent_digest,
+                expected_successor_digest,
+                expected_plan,
+                acknowledge_external_effects,
+            } => {
+                let request = request(&args);
+                let expected = simon_says::continuation::Expected {
+                    parent_run_id: &expected_parent_run,
+                    parent_digest: &expected_parent_digest,
+                    successor_digest: &expected_successor_digest,
+                    plan_digest: &expected_plan,
+                };
+                let record = simon_says::continuation::create(
+                    &request,
+                    &run_dir,
+                    &expected,
+                    acknowledge_external_effects,
+                )?;
+                println!("{}", serde_json::to_string_pretty(&record)?);
+                eprintln!("continuation created and ready; nothing has run. Inspect with status, then `resume`");
+            }
+        },
+        Command::Status { run_dir } => {
+            let mut value = serde_json::to_value(controller::status(&run_dir)?)?;
+            if let Some(lineage) = simon_says::store::RunStore::read_verified(&run_dir)?
+                .1
+                .continuation
+            {
+                value["continuation"] = serde_json::to_value(lineage)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&value)?)
+        }
         Command::Trace { run_dir, json } => {
             let view = simon_says::trace::collect(&run_dir)?;
             if json {
