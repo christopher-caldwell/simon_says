@@ -30,3 +30,11 @@ Separate questions can use separate runs of the same workflow. For example, one 
 ## Starting work
 
 Follow [implementation plan](docs/implementation/plan.md). First characterize the current Build controller and regression tests. Only then stabilize the template schema and create new runtime code. Use [acceptance matrix](docs/implementation/acceptance.md) as the definition of done.
+
+## Bound development storage
+
+The November 2026 audit found about 101 GiB in the surrounding Simon development workspace, including approximately 66.69 GiB across 51 target/preserved-target directories. Repeated trial runs created separate action scratch, candidate runtimes, build targets and project checkouts. `scratch_env` paths are intentionally unique per action; do not assume a later action can reuse the same target.
+
+- Use this ordinary repository and reuse existing workflows and inputs. Create a new checkout, worktree, run or runtime only when its isolation or new state is necessary; do not multiply experimental copies for routine inspection.
+- Before builds or multi-action trials, estimate aggregate storage and measure free space. Use a compatible existing target only when it does not defeat test isolation, provenance, or concurrency safety. Keep large generated run data outside iCloud-synced directories when the supported workflow permits.
+- Track each task-created run and its scratch/build paths. Once a run is complete and dependencies are checked, remove only disposable build intermediates and task-owned scratch; retain Git commits and dirty work, run state, logs, receipts, checkpoints, outputs and binaries still needed by active or resumable workflows. Never remove a worktree without checking its changes and references. Report remaining large paths.
