@@ -8,6 +8,9 @@ import re
 import select
 import subprocess
 import sys
+import time
+
+import workspace
 
 
 def emit(**message):
@@ -19,10 +22,10 @@ def display(text):
 
 
 class Run:
-    def __init__(self, simon, label, directory):
+    def __init__(self, simon, label, directory, strict=True):
         self.simon = simon
         self.label = label
-        self.path = Path(directory).resolve(strict=True)
+        self.path = Path(directory).resolve(strict=strict)
         self.prefix = hashlib.sha256(os.fsencode(self.path)).hexdigest()[:24] + "."
         self.last = None
         self.child = None
@@ -114,12 +117,109 @@ class Run:
         emit(type="ack", id=message["id"])
 
 
+class Launched(Run):
+    """A run registered by workspace.start. Identity is its canonical run path, as for --run;
+    one unreadable run is reported once and retried, never fatal to the others."""
+
+    def __init__(self, simon, entry, request):
+        super().__init__(simon, f'{request["workflow"]}:{request["id"]}'[:60], entry / "run", strict=False)
+        self.entry = entry
+        self.workflow = request["workflow"]
+        self.announced = False
+        self.done = False
+        self.failures = 0
+        self.reported = None
+        self.retry_at = 0
+
+    def refresh(self):
+        if self.done or time.time() < self.retry_at:
+            return
+        try:
+            self.observe()
+            self.failures, self.reported = 0, None
+        except Exception as error:
+            self.failures += 1
+            if self.failures >= 3:
+                self.retry_at = time.time() + 30
+                if self.reported != str(error):
+                    self.reported = str(error)
+                    self.event("error", "Cannot read this run's status. Inspect the run directory.")
+
+    def observe(self):
+        if not (self.path / "state.json").exists():
+            launch = workspace.read_json(self.entry / "launch.json") or {}
+            if launch.get("state") == "failed":
+                self.event("start.failed", "Simon did not start this run. Check its launch log.")
+                self.done = True
+            return
+        if not self.announced:
+            self.event("started", "Started workflow " + self.workflow + ".")
+            self.announced = True
+        super().refresh()
+        if self.last and self.last[0] in ("complete", "stopped"):
+            self.done = True
+
+    def answer(self, message):
+        try:
+            super().answer(message)
+        except Exception:
+            self.event("answer.error", "Could not deliver the reply. Inspect the run and retry.")
+
+
+class Workspace:
+    """Follows only runs that workspace.start registered in this workspace's private storage."""
+
+    def __init__(self, simon, config):
+        self.simon, self.config = simon, config
+        self.dir = config["storage"] / "launches"
+        self.seen = set()
+
+    def discover(self, runs):
+        try:
+            names = [e.name for e in os.scandir(self.dir) if e.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return
+        for name in names:
+            if name in self.seen or not re.fullmatch(r"[0-9a-f]{32}", name):
+                continue
+            entry = self.dir / name
+            request = workspace.read_json(entry / "request.json")
+            if not (isinstance(request, dict) and all(isinstance(request.get(k), str)
+                                                      for k in ("id", "workflow", "chat"))):
+                if (entry / "request.json").exists():  # present but unreadable or malformed: say so once
+                    self.seen.add(name)
+                    emit(type="request", id=name[:24] + ".unreadable", kind="event", author="Simon",
+                         text="A registered launch record is unreadable and is ignored.")
+                continue  # still being created
+            self.seen.add(name)
+            if request["chat"] != self.config["chat"] or workspace.launch_id(request["id"]) != name:
+                continue
+            run = Launched(self.simon, entry, request)
+            runs[run.prefix] = run
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--simon", required=True, type=Path)
-    parser.add_argument("--run", nargs=2, action="append", required=True,
+    parser.add_argument("--simon", type=Path, help="required unless --workspace supplies it")
+    parser.add_argument("--run", nargs=2, action="append", default=[],
                         metavar=("LABEL", "DIRECTORY"))
+    parser.add_argument("--workspace", type=Path, help="workspace config; follows runs started with workspace.py")
+    parser.add_argument("--chat", help="chat ID of this binding; must match the workspace config")
     args = parser.parse_args()
+    if not args.run and not args.workspace:
+        parser.error("give --workspace and/or --run")
+    follow = None
+    if args.workspace:
+        try:
+            config = workspace.load_config(args.workspace)
+        except workspace.Refused as refusal:
+            parser.error(str(refusal))
+        if args.chat != config["chat"]:
+            parser.error("--chat must equal the workspace config's chat")
+        args.simon = args.simon or config["simon"]
+        follow = Workspace(args.simon.resolve(strict=True), config)
+    if not args.simon:
+        parser.error("--simon is required with --run")
     runs = {}
     for label, path in args.run:
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", label):
@@ -135,7 +235,9 @@ def main():
         if json.loads(pipe.readline()) != {"type": "hello", "protocol": 1}:
             raise SystemExit("unsupported chat protocol")
         while True:
-            for run in runs.values():
+            if follow:
+                follow.discover(runs)
+            for run in list(runs.values()):
                 run.refresh()
             if select.select([pipe], [], [], 2)[0]:
                 line = pipe.readline()
