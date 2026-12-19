@@ -1,0 +1,30 @@
+# A valid blocked response reaches the Unblocker; its retry returns to the Worker.
+schema_version = 1
+name = "blocked then bounded retry"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "complete", stage_transitions = 1 }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "blocked"
+report = "Input is temporarily unavailable."
+then = { next_stage = "simulate", next_gate = "unblocker", checkpoint = "unchanged" }
+
+[[steps]]
+stage = "simulate"
+gate = "unblocker"
+outcome = "retry"
+then = { next_gate = "worker" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "clean"
+then = { transition_to = "complete", status = "complete" }

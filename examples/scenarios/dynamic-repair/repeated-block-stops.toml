@@ -1,0 +1,21 @@
+# A second block after the one allowed retry stops the run.
+schema_version = 1
+name = "second block after retry stops"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "stopped", reason = "repeated block after retry" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "blocked"
+
+[[steps]]
+stage = "simulate"
+gate = "unblocker"
+outcome = "retry"
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "blocked"
+then = { status = "stopped" }

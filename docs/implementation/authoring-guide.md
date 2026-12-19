@@ -173,3 +173,31 @@ For the motivating Magic process, an author can define separate stages and profi
 Approval verification enters a durable `approval_checking` state before Git checks, which can invoke trusted clean filters. If that check fails or is interrupted, the user must reconcile external effects and explicitly reset; reset returns the run to `awaiting_approval`, requiring a fresh explicit approval. A failed approval does not authorize continuation.
 
 Declare any project-resident authority that actions execute or rely on—such as a deterministic reviewer, helper, or simulator configuration—in top-level `frozen_project_files = ["review.py", "config.json"]`. Every entry must be a regular tracked file in the starting commit. Before invoking a role and before accepting a Worker candidate, the controller compares each file's Git blob identity and mode against that baseline; the controller checks those files before accepting candidates. A Worker cannot replace or relax those declared checks during the run. The engine cannot infer every indirect dependency of a script; the workflow author must declare the authoritative project files. Template instructions, profiles, and schemas are separately captured in the snapshot.
+
+## Preflight and scenario tests
+
+`simon-says validate workflow.toml --report` runs the same loader and validator as `run`, then lists each stage's Worker, Reviewer and Unblocker (with role kind), route selector, routes, `on_pass`, review limit, approval flag and the workflow's `max_stage_transitions`. Plain `validate` is unchanged.
+
+A scenario asserts what the frozen workflow does with scripted responses. It is a TOML file, at most 64 KiB and 200 steps, that names a workflow relative to itself and runs with `simon-says scenario scenario.toml`:
+
+```toml
+schema_version = 1
+name = "reviewed repair loop"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "complete", stage_transitions = 3 }   # also: reason = "text"
+
+[[steps]]
+stage = "simulate"          # the action Simon must dispatch next
+gate = "reviewer"           # worker, reviewer or unblocker
+outcome = "pass"            # the scripted response
+route = "issues"
+then = { transition_to = "repair", route = "issues", checkpoint = "advanced" }
+```
+
+A step may set `outcome`, `report`, `route`, `candidate_commit`, `inspected_commit` and `action_id`, or give the exact response text as `raw` (`$ACTION_ID` is replaced); `raw` cannot be combined with any of those fields. After parsing, the runner gives a completing Worker without `candidate_commit` a simulated checkpoint, as the controller does, but keeps an explicit one. For structured Reviewer steps it supplies the current candidate as `inspected_commit`. `then` may assert `status`, `next_stage`, `next_gate`, `transition_to`, `route`, `checkpoint` (`advanced` or `unchanged`), `stop_reason`, `stage_transitions`, or `rejected = "text"` for a response the controller would refuse (an invalid envelope, undeclared route or identity error). `rejected` must be nonempty and cannot be combined with other `then` assertions. A rejected step must be the last, and `expect.status = "rejected"`. `expect.status` is required and exact: a scenario that ends before a terminal state, has steps after one, or stops unexpectedly fails with the step, expected value and actual value and exits nonzero. Valid `blocked` responses (which enter the Unblocker or stop) are distinct from rejected envelopes.
+
+The runner loads the workflow with the production loader and drives the production `State` and `Response` types, so transition, review-cycle, retry and transition-budget behavior cannot drift from the controller. It never starts a provider, command, hook or Git, and it writes no files. Role commands and agents are not run, so a scenario uses controlled, scripted responses only.
+
+What a scenario does **not** check: that a role can produce its scripted response; Git checkpoints, tracked outputs, JSON schemas, protected and frozen files; the controller's one-shot format correction for model Workers; approval (a scenario can end at `awaiting_approval`); or any domain result. A passing scenario shows that the authored paths allow the intended behavior for those scripted responses, not that a model will choose them. It complements, and does not replace, real command and provider tests, domain verification, and the [v0 acceptance matrix](acceptance.md), and it does not make v0 accepted.
+
+Examples: `examples/scenarios/dynamic-repair/` (reviewed loop with a changes-required correction, blocked then retry, explicit stop, repeated block, malformed and prohibited-field envelopes, undeclared route, transition-budget exhaustion), `examples/scenarios/report-handoff/` (direct handoff), and `examples/scenarios/magic-study-repair/`. The last runs the intended collect, diagnose, repair, rebuild, rerun and analyze path of the placeholder-command workflow `examples/magic-study-repair`. That is intended behavior, not a historical result: the Magic study stopped at an invalid blocked collection response and never completed a rerun. A structurally valid workflow can still miss the intended path. If `repair` in `dynamic-repair` ended with `on_pass = "complete"` instead of `"simulate"`, `validate` would pass and the reviewed-loop scenario would fail at the repair step (see `tests/scenario.rs`). Scenarios are written by authors or by a model asked to write them; review them like any other test.

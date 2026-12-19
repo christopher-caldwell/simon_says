@@ -1,0 +1,11 @@
+# With no Unblocker configured, a valid blocked response stops the run.
+schema_version = 1
+name = "direct block stops"
+workflow = "../../report-handoff/workflow.toml"
+expect = { status = "stopped", reason = "no unblocker configured" }
+
+[[steps]]
+stage = "observe"
+gate = "worker"
+outcome = "blocked"
+then = { status = "stopped" }

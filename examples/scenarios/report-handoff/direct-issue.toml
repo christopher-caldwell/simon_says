@@ -1,0 +1,20 @@
+# Direct handoff: no Reviewer. The Worker selects the route and the controller
+# advances after (simulated) mechanical checks.
+schema_version = 1
+name = "direct issue route"
+workflow = "../../report-handoff/workflow.toml"
+expect = { status = "complete", stage_transitions = 2 }
+
+[[steps]]
+stage = "observe"
+gate = "worker"
+outcome = "complete"
+route = "issue"
+report = "Found one issue."
+then = { transition_to = "fix", route = "issue", checkpoint = "advanced", next_stage = "fix", next_gate = "worker" }
+
+[[steps]]
+stage = "fix"
+gate = "worker"
+outcome = "complete"
+then = { transition_to = "complete", status = "complete" }

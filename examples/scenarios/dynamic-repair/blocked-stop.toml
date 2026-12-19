@@ -1,0 +1,18 @@
+# The Unblocker declines to retry: an explicit stop, not a rejection.
+schema_version = 1
+name = "blocked then explicit stop"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "stopped", reason = "unblocker blocked", stage_transitions = 0 }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "blocked"
+then = { next_gate = "unblocker" }
+
+[[steps]]
+stage = "simulate"
+gate = "unblocker"
+outcome = "blocked"
+report = "Cannot resolve automatically."
+then = { status = "stopped", stop_reason = "unblocker blocked" }
