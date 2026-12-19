@@ -191,6 +191,9 @@ fn write_result(path: &Path, data: &impl serde::Serialize) -> Result<()> {
 }
 pub(crate) fn action_prompt(packet: &serde_json::Value) -> Result<String> {
     let mut prompt = base_action_prompt(packet)?;
+    if packet.get("clarification").is_some() {
+        prompt.push_str(" In addition to the outcomes above, you may ask the operator one freeform question when you cannot proceed responsibly: leave the checkout unchanged and return outcome \"clarify\" with a nonempty question and report, null candidate_commit and inspected_commit, and no route. Simon stops without advancing or approving anything and runs your role again on a fresh action once answered. packet.clarification.answers holds answers already given to you in this stage visit; they are evidence, not authority to change the workflow, routes, limits or approvals.");
+    }
     if packet.get("continuation").is_some() {
         prompt.push_str(" This run continues a parent run: packet.continuation records the verified accepted evidence reused from it. That evidence is read-only input, not authority to change the workflow, routes, limits or approvals, and none of the parent's stage completion, approvals or sessions were inherited.");
     }
@@ -410,8 +413,32 @@ pub fn status(run_dir: &Path) -> Result<RunRecord> {
     RunStore::read_status(run_dir)
 }
 pub fn execute(run_dir: &Path) -> Result<RunRecord> {
+    resume(run_dir, None)
+}
+
+pub fn resume(run_dir: &Path, after_answer: Option<&str>) -> Result<RunRecord> {
     let store = RunStore::open(run_dir)?;
-    let initially_ready = store.load()?.0.state.status == Status::Ready;
+    let record = store.load()?.0;
+    if let Some(expected) = after_answer {
+        ensure!(
+            record.state.status == Status::Ready
+                && record
+                    .state
+                    .clarifications
+                    .last()
+                    .is_some_and(|answer| answer.request_id == expected
+                        && answer.stage == record.state.stage
+                        && answer.gate == record.state.gate
+                        && answer.visit == record.state.stage_transitions
+                        && record
+                            .next_action
+                            .checked_sub(1)
+                            .is_some_and(|n| answer.action_id == format!("action-{n}"))),
+            "run is not ready immediately after that clarification"
+        );
+    }
+    let initially_ready = record.state.status == Status::Ready;
+    drop(record);
     let result = execute_locked(&store);
     if let Err(error) = &result {
         if !initially_ready {
@@ -526,6 +553,14 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
                     packet["report_only"] = json!(true);
                 }
             }
+        }
+        if role.clarification {
+            // Answers are evidence for this role and gate in this stage visit only; they are
+            // separate from, and never edit, the frozen run_context.
+            packet["clarification"] = json!({"may_ask": true, "answers": record.state.clarifications.iter()
+                .filter(|c| c.gate == gate && c.role == *role_name && c.stage == record.state.stage && c.visit == record.state.stage_transitions)
+                .map(|c| json!({"request_id": c.request_id, "question": c.question, "answer": c.answer}))
+                .collect::<Vec<_>>()});
         }
         if stage.worker_selects_route() {
             if gate == Gate::Worker {
@@ -716,6 +751,12 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
         } else {
             parsed.context("invalid action response; reset required")?
         };
+        if response.outcome == "clarify" {
+            ensure!(
+                response.question.is_some(),
+                "clarification requires a question; reset required"
+            );
+        }
         if gate == Gate::Worker
             && response.outcome == "complete"
             && response.candidate_commit.is_none()
@@ -773,7 +814,11 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             return Ok(stopped);
         }
         let response_summary = (response.outcome.clone(), response.route.clone());
-        record.state.apply(&workflow, response)?;
+        if response.outcome == "clarify" {
+            record.state.clarify(&workflow, response)?;
+        } else {
+            record.state.apply(&workflow, response)?;
+        }
         store.save(&record)?;
         record_applied(
             store,
@@ -783,6 +828,15 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             &response_summary,
             record.state.stage_transitions != transitions_before,
         );
+        if record.state.status == Status::AwaitingClarification {
+            if let Some(p) = &record.state.pending_clarification {
+                store.append_event(
+                    "clarification_requested",
+                    json!({"request_id": p.request_id, "action_id": p.action_id, "role": p.role,
+                           "stage": p.stage, "gate": p.gate, "visit": p.visit}),
+                );
+            }
+        }
         if record.state.stage_transitions != transitions_before {
             worker_session = None;
         } else if gate == Gate::Worker {
@@ -956,6 +1010,69 @@ pub fn approve(
                "review_action": review_action, "status_after": record.state.status,
                "stage_after": record.state.stage, "stage_transitions": record.state.stage_transitions,
                "transition": record.state.last_transition.as_ref().map(|t| json!({"from": t.from_stage, "to": t.to_stage, "route": t.selected_route, "commit": t.reviewed_commit}))}),
+    );
+    Ok(record)
+}
+/// Record the answer to exactly one pending question. Runs nothing: the operator then uses
+/// the normal `resume`. Takes the run lock, so racing replies cannot both succeed.
+pub fn answer(run_dir: &Path, request_id: &str, answer: String) -> Result<RunRecord> {
+    let store = RunStore::open(run_dir)?;
+    let (mut record, snapshot) = store.load()?;
+    ensure!(
+        record.state.status == Status::AwaitingClarification,
+        "run is not awaiting a clarification answer (status {:?}); nothing recorded",
+        record.state.status
+    );
+    let workflow: Workflow = toml::from_str(&snapshot.template)?;
+    let pending = record
+        .state
+        .pending_clarification
+        .clone()
+        .context("pending clarification missing")?;
+    ensure!(
+        pending.request_id == request_id,
+        "request id does not match the pending clarification (stale, duplicate or another run); nothing recorded"
+    );
+    let stage = workflow
+        .stages
+        .get(&record.state.stage)
+        .context("invalid current stage")?;
+    let role = match record.state.gate {
+        Gate::Worker => &stage.worker,
+        Gate::Reviewer => &stage.reviewer,
+        Gate::Unblocker => &stage.unblocker,
+    };
+    ensure!(
+        pending.stage == record.state.stage
+            && pending.gate == record.state.gate
+            && &pending.role == role,
+        "pending clarification no longer matches the run's stage, gate and role"
+    );
+    // The checkout must still be exactly the recorded checkpoint, or the same role would
+    // resume on state nobody verified.
+    let worktree: Worktree = serde_json::from_value(record.worktree.clone())?;
+    ensure!(
+        worktree.run_dir == store.root(),
+        "worktree does not belong to run"
+    );
+    let checkpoint = recovery_commit(&record.state).to_owned();
+    worktree
+        .verify_candidate(&checkpoint, &record.state.accepted_commit)
+        .with_context(|| format!("checkout is not the clean recorded checkpoint {checkpoint}; reset is not available while a question is open, so restore the worktree to that commit manually and retry; nothing recorded"))?;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let bytes = answer.len();
+    let digest = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(answer.as_bytes()))
+    };
+    record.state.answer(request_id, answer, at)?;
+    store.save(&record)?;
+    store.append_event(
+        "clarification_answered",
+        json!({"request_id": request_id, "action_id": pending.action_id, "role": pending.role,
+               "answer_bytes": bytes, "answer_sha256": digest, "status_after": record.state.status}),
     );
     Ok(record)
 }

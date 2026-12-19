@@ -26,6 +26,7 @@ fn act(
             candidate_commit: candidate.map(str::to_string),
             inspected_commit: inspected.map(str::to_string),
             route: None,
+            question: None,
         },
     )
     .unwrap();
@@ -74,6 +75,7 @@ fn handoff_uses_the_accepted_workers_report_not_old_feedback_or_review() {
                 candidate_commit: candidate.map(str::to_string),
                 inspected_commit: inspected.map(str::to_string),
                 route: None,
+                question: None,
             },
         )
         .unwrap();
@@ -127,6 +129,7 @@ fn invalid_identity_and_wrong_inspected_commit_cannot_advance() {
         candidate_commit: Some("c".into()),
         inspected_commit: None,
         route: None,
+        question: None,
     };
     assert!(s.apply(&w, r).is_err());
     assert_eq!(s.status, Status::Running);
@@ -139,6 +142,7 @@ fn invalid_identity_and_wrong_inspected_commit_cannot_advance() {
             candidate_commit: Some("c".into()),
             inspected_commit: None,
             route: None,
+            question: None,
         },
     )
     .unwrap();
@@ -153,6 +157,7 @@ fn invalid_identity_and_wrong_inspected_commit_cannot_advance() {
                 candidate_commit: None,
                 inspected_commit: Some("different".into()),
                 route: None,
+                question: None,
             }
         )
         .is_err());
@@ -203,6 +208,7 @@ fn review_route(
             candidate_commit: None,
             inspected_commit: Some(candidate.into()),
             route: route.map(str::to_owned),
+            question: None,
         },
     )
 }
@@ -223,7 +229,8 @@ fn dynamic_routes_require_exact_reviewed_candidate_and_declared_label() {
                     report: "reviewed".into(),
                     candidate_commit: None,
                     inspected_commit: Some("issue-commit".into()),
-                    route: Some(route.into())
+                    route: Some(route.into()),
+                    question: None,
                 }
             )
             .is_err());
@@ -238,6 +245,7 @@ fn dynamic_routes_require_exact_reviewed_candidate_and_declared_label() {
             candidate_commit: None,
             inspected_commit: Some("issue-commit".into()),
             route: Some("issues".into()),
+            question: None,
         },
     )
     .unwrap();
@@ -341,7 +349,8 @@ fn worker_and_nonpass_reviewer_cannot_select_route() {
                 report: "x".into(),
                 candidate_commit: Some("c1".into()),
                 inspected_commit: None,
-                route: Some("clean".into())
+                route: Some("clean".into()),
+                question: None,
             }
         )
         .is_err());
@@ -355,6 +364,7 @@ fn worker_and_nonpass_reviewer_cannot_select_route() {
             candidate_commit: Some("c1".into()),
             inspected_commit: None,
             route: None,
+            question: None,
         },
     )
     .unwrap();
@@ -368,7 +378,8 @@ fn worker_and_nonpass_reviewer_cannot_select_route() {
                 report: "x".into(),
                 candidate_commit: None,
                 inspected_commit: Some("c1".into()),
-                route: Some("clean".into())
+                route: Some("clean".into()),
+                question: None,
             }
         )
         .is_err());
@@ -386,6 +397,7 @@ fn worker_selected_route_is_bound_to_reviewed_candidate_and_survives_restart() {
         candidate_commit: Some("candidate".into()),
         inspected_commit: None,
         route: None,
+        question: None,
     };
     assert!(s.apply(&w, response.clone()).is_err());
     response.route = Some("unapproved".into());
@@ -402,6 +414,7 @@ fn worker_selected_route_is_bound_to_reviewed_candidate_and_survives_restart() {
         candidate_commit: None,
         inspected_commit: Some("wrong".into()),
         route: None,
+        question: None,
     };
     assert!(s.apply(&w, review.clone()).is_err());
     review.inspected_commit = Some("candidate".into());
@@ -430,6 +443,7 @@ fn rejected_candidate_cannot_reuse_its_route() {
             candidate_commit: Some("c1".into()),
             inspected_commit: None,
             route: Some("issues".into()),
+            question: None,
         },
     )
     .unwrap();
@@ -443,6 +457,7 @@ fn rejected_candidate_cannot_reuse_its_route() {
             candidate_commit: None,
             inspected_commit: Some("c1".into()),
             route: None,
+            question: None,
         },
     )
     .unwrap();
@@ -457,7 +472,8 @@ fn rejected_candidate_cannot_reuse_its_route() {
                 report: "fixed".into(),
                 candidate_commit: Some("c2".into()),
                 inspected_commit: None,
-                route: None
+                route: None,
+                question: None,
             }
         )
         .is_err());
@@ -499,6 +515,7 @@ fn reviewer_may_echo_but_not_replace_the_exact_candidate() {
         candidate_commit: Some("other".into()),
         inspected_commit: Some("candidate".into()),
         route: Some("issues".into()),
+        question: None,
     };
     assert!(s.apply(&w, response.clone()).is_err());
     response.candidate_commit = Some("candidate".into());

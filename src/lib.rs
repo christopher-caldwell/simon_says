@@ -66,6 +66,10 @@ pub struct Role {
     /// during one uninterrupted controller invocation.
     #[serde(default)]
     pub resume_worker_session: bool,
+    /// Allow this role to stop the run with one freeform question for the operator
+    /// (outcome `clarify`). The answer is evidence for this role's next action only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clarification: bool,
     /// Per-action wall-clock limit; defaults to 1800 seconds.
     pub timeout_seconds: Option<u64>,
     #[serde(default)]

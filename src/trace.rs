@@ -278,6 +278,8 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
             "accepted_commit": state.accepted_commit, "candidate_commit": state.candidate_commit,
             "candidate_route": state.candidate_route, "stop_reason": state.stop_reason,
             "pending_approval": state.pending_approval,
+            "pending_clarification": state.pending_clarification,
+            "answered_clarifications": state.clarifications.iter().map(|c| json!({"request_id": c.request_id, "action_id": c.action_id, "role": c.role, "gate": c.gate, "answer_bytes": c.answer.len()})).collect::<Vec<_>>(),
             "approvals": state.approvals.len(),
         },
         "latest_committed_transition": state.last_transition.as_ref().map(|t| json!({"from": t.from_stage, "to": t.to_stage, "route": t.selected_route, "commit": t.reviewed_commit, "review_action": t.review_action})),
@@ -327,6 +329,10 @@ pub fn next_steps(record: &RunRecord, root: &Path, failed: bool) -> Vec<String> 
         Status::AwaitingApproval => match &s.pending_approval {
             Some(p) => vec![format!("simon-says approve {r} --expected-approval {} --expected-commit {} --expected-digest {}", p.approval_id, p.commit, record.snapshot_digest)],
             None => vec!["Approval state is missing its pending identity; inspect state.json".into()],
+        },
+        Status::AwaitingClarification => match &s.pending_clarification {
+            Some(p) => vec![format!("Answer the question from {} with: printf '%s' \"$ANSWER\" | simon-says answer {r} --request {} --stdin ; then simon-says resume {r}", p.role, p.request_id)],
+            None => vec!["Clarification state is missing its pending question; inspect state.json".into()],
         },
         Status::ApprovalChecking => vec![format!("An approval check is recorded as in progress. If no approve command is still running it was interrupted: reconcile, then simon-says reset {r} --acknowledge-external-effects to return to awaiting_approval")],
         Status::AdoptionChecking => vec![format!("An adoption check is recorded as in progress. If no adopt command is still running it was interrupted: reconcile processes and effects, then retry adopt-worker or adopt-reviewer for {id} with --reconcile-check")],
@@ -533,6 +539,7 @@ fn finished(view: &Value) -> bool {
                 "complete"
                     | "stopped"
                     | "awaiting_approval"
+                    | "awaiting_clarification"
                     | "approval_checking"
                     | "adoption_checking"
                     | "initializing"

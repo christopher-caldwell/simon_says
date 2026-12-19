@@ -307,6 +307,7 @@ impl RunStore {
             Status::AwaitingApproval => bail!("run awaits explicit approval of its recorded accepted checkpoint and workflow digest"),
             Status::ApprovalChecking => bail!("approval verification is uncertain; explicit reset is required before reapproval"),
             Status::AdoptionChecking => bail!("Worker adoption verification is uncertain; reconcile processes and external effects and explicitly retry adoption with --reconcile-check"),
+            Status::AwaitingClarification => bail!("run awaits an answer to its pending clarification; record it with `simon-says answer`, then resume"),
             Status::Complete => bail!("run is already complete"),
             Status::Ready => Ok(()),
         }

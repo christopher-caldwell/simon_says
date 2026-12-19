@@ -156,6 +156,8 @@ Older Worker invocations that used Simon's sandbox wrapper require the prior bin
 
 ## Continue from a parent run
 
+A role that may need a human answer sets `clarification = true`; it can then return `outcome: "clarify"` with a `question`, and the run waits in `awaiting_clarification` until `simon-says answer` and `resume`. The answer goes only to that role's next action in the same stage visit. See [clarification](../design/clarification.md) and `examples/clarification`.
+
 To carry accepted work into a revised workflow, add a `[continuation]` reuse contract (parent workflow name; per entry an id, the parent's source stage, this workflow's target stage, a tracked path and a frozen schema). Reused paths must be listed in the target stage's `inputs` and in `frozen_project_files`. Such a workflow is created with `simon-says continue preview` then `continue create`, never `run`. See [continuation](../design/continuation.md) for rules, limits and commands.
 
 ## Project files and run context
