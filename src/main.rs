@@ -42,6 +42,31 @@ enum Command {
     },
     /// Show durable state and the last safe checkpoint.
     Status { run_dir: PathBuf },
+    /// Read-only trace: actual transitions, per-action evidence, feedback and next steps.
+    Trace {
+        run_dir: PathBuf,
+        /// Print the machine-readable view.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read-only follow of a run until it ends or needs an operator. Exiting never stops the run.
+    Watch {
+        run_dir: PathBuf,
+        /// One JSON object per observed change.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+        /// Stop watching (not the run) after this many seconds.
+        #[arg(long)]
+        timeout_seconds: Option<u64>,
+    },
+    /// Ask a live controller to stop the named running action. Never marks it passed.
+    Cancel {
+        run_dir: PathBuf,
+        #[arg(long)]
+        expected_action: String,
+    },
     /// Continue a ready run. Uncertain preparation or running actions are never replayed.
     Resume { run_dir: PathBuf },
     /// Approve the exact reviewed checkpoint and continue the frozen route.
@@ -147,6 +172,33 @@ fn main() -> Result<()> {
         Command::Status { run_dir } => println!(
             "{}",
             serde_json::to_string_pretty(&controller::status(&run_dir)?)?
+        ),
+        Command::Trace { run_dir, json } => {
+            let view = simon_says::trace::collect(&run_dir)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                print!("{}", simon_says::trace::render(&view));
+            }
+        }
+        Command::Watch {
+            run_dir,
+            json,
+            interval_ms,
+            timeout_seconds,
+        } => simon_says::trace::watch(
+            &run_dir,
+            std::time::Duration::from_millis(interval_ms.clamp(50, 60_000)),
+            timeout_seconds.map(std::time::Duration::from_secs),
+            json,
+            &mut std::io::stdout(),
+        )?,
+        Command::Cancel {
+            run_dir,
+            expected_action,
+        } => println!(
+            "{}",
+            controller::request_cancel(&run_dir, &expected_action)?
         ),
         Command::Resume { run_dir } => print_result(controller::execute(&run_dir)?)?,
         Command::Approve {

@@ -208,11 +208,24 @@ pub fn adopt(
     artifact::outputs(&worker.path, expected_candidate, stage, &snapshot)?;
     record.state.status = Status::Running;
     record.state.stop_reason = None;
+    let response_summary = (response.outcome.clone(), response.route.clone());
+    let (adopted_action, transitions_before) = (
+        record.state.action_id.clone().unwrap_or_default(),
+        record.state.stage_transitions,
+    );
     record.state.apply(&workflow, response)?;
     ensure!(
         record.state.status != Status::Running,
         "review adoption did not complete the recorded action"
     );
     store.save(&record)?;
+    crate::controller::record_applied(
+        &store,
+        &record,
+        &adopted_action,
+        "adopt_reviewer",
+        &response_summary,
+        record.state.stage_transitions != transitions_before,
+    );
     Ok(record)
 }
