@@ -21,6 +21,8 @@ pub enum Status {
     AwaitingApproval,
     ApprovalChecking,
     AdoptionChecking,
+    /// A role asked a question; nothing runs until an explicit answer is recorded.
+    AwaitingClarification,
     Complete,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +37,9 @@ pub struct Response {
     /// A declared route label, selected by the configured gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// Freeform question; present only with outcome `clarify`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 // Reports are opaque feedback. Preserve structured objects as JSON text; routing
 // never interprets their fields. All identity and outcome checks remain strict.
@@ -73,6 +78,39 @@ pub struct PendingApproval {
     pub commit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+}
+pub const MAX_QUESTION_BYTES: usize = 4096;
+pub const MAX_ANSWER_BYTES: usize = 16 * 1024;
+/// Answered questions allowed per role, stage visit and gate before the run stops.
+pub const MAX_CLARIFICATIONS_PER_VISIT: usize = 3;
+/// An open question. `request_id` is opaque, random per ask and persisted here; `answer`
+/// accepts it only while this exact question is pending for this run's stage, gate and visit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingClarification {
+    pub request_id: String,
+    pub action_id: String,
+    pub stage: String,
+    pub gate: Gate,
+    pub role: String,
+    /// `stage_transitions` when asked: distinguishes revisits of the same stage.
+    pub visit: u32,
+    pub author: String,
+    pub question: String,
+}
+/// An answered question, kept for the current stage visit and given only to the same role and gate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clarification {
+    pub request_id: String,
+    pub action_id: String,
+    pub stage: String,
+    pub gate: Gate,
+    pub role: String,
+    pub visit: u32,
+    pub question: String,
+    pub answer: String,
+    pub answered_at_unix: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,6 +155,11 @@ pub struct State {
     pub stage_transitions: u32,
     #[serde(default)]
     pub last_transition: Option<Transition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_clarification: Option<PendingClarification>,
+    /// Answers for the current stage visit; cleared when the stage advances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clarifications: Vec<Clarification>,
 }
 impl State {
     pub fn new(workflow: &Workflow, baseline: String) -> Self {
@@ -138,6 +181,8 @@ impl State {
             pending_approval: None,
             stage_transitions: 0,
             last_transition: None,
+            pending_clarification: None,
+            clarifications: Vec::new(),
         }
     }
     pub fn start(&mut self, action_id: String) -> Result<()> {
@@ -164,6 +209,10 @@ impl State {
             "action identity mismatch"
         );
         ensure!(!response.report.trim().is_empty(), "empty action report");
+        ensure!(
+            response.question.is_none(),
+            "question is only valid with outcome clarify"
+        );
         let stage = workflow
             .stages
             .get(&self.stage)
@@ -337,6 +386,104 @@ impl State {
         }
         Ok(())
     }
+    /// Stop for a question from the current role. Nothing advances, is approved or counts as a
+    /// review cycle or transition. The caller must first verify the checkout is unchanged.
+    pub fn clarify(&mut self, workflow: &Workflow, response: Response) -> Result<()> {
+        ensure!(
+            self.status == Status::Running
+                && self.action_id.as_deref() == Some(response.action_id.as_str()),
+            "clarification requires the running action"
+        );
+        ensure!(response.outcome == "clarify", "not a clarification");
+        ensure!(
+            response.candidate_commit.is_none()
+                && response.inspected_commit.is_none()
+                && response.route.is_none(),
+            "a clarification cannot report commits or a route"
+        );
+        ensure!(!response.report.trim().is_empty(), "empty action report");
+        let question = response.question.unwrap_or_default();
+        ensure!(
+            !question.trim().is_empty() && question.len() <= MAX_QUESTION_BYTES,
+            "clarification question must be nonempty and at most {MAX_QUESTION_BYTES} bytes"
+        );
+        let stage = workflow
+            .stages
+            .get(&self.stage)
+            .ok_or_else(|| anyhow::anyhow!("unknown current stage"))?;
+        let role = match self.gate {
+            Gate::Worker => &stage.worker,
+            Gate::Reviewer => &stage.reviewer,
+            Gate::Unblocker => &stage.unblocker,
+        };
+        ensure!(
+            workflow.roles.get(role).is_some_and(|r| r.clarification),
+            "role {role:?} is not configured to ask clarifying questions"
+        );
+        let asked = self
+            .clarifications
+            .iter()
+            .filter(|c| {
+                c.gate == self.gate && c.stage == self.stage && c.visit == self.stage_transitions
+            })
+            .count();
+        if asked >= MAX_CLARIFICATIONS_PER_VISIT {
+            self.status = Status::Stopped;
+            self.stop_reason = Some("clarification limit reached for this stage visit".into());
+            self.action_id = None;
+            return Ok(());
+        }
+        self.pending_clarification = Some(PendingClarification {
+            // Fresh OS randomness per ask: run ids are only directory names and can repeat.
+            request_id: format!("clr-{}", uuid::Uuid::new_v4().simple()),
+            action_id: response.action_id,
+            stage: self.stage.clone(),
+            gate: self.gate,
+            role: role.clone(),
+            visit: self.stage_transitions,
+            author: role.clone(),
+            question,
+        });
+        self.status = Status::AwaitingClarification;
+        self.action_id = None;
+        Ok(())
+    }
+    /// Record the answer to exactly the pending question and make the same role runnable again.
+    pub fn answer(&mut self, request_id: &str, answer: String, at_unix: u64) -> Result<()> {
+        ensure!(
+            self.status == Status::AwaitingClarification,
+            "run is not awaiting a clarification answer"
+        );
+        let pending = self
+            .pending_clarification
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("pending clarification missing"))?;
+        ensure!(
+            pending.request_id == request_id
+                && pending.stage == self.stage
+                && pending.gate == self.gate
+                && pending.visit == self.stage_transitions,
+            "request id does not match the pending clarification"
+        );
+        ensure!(
+            !answer.trim().is_empty() && answer.len() <= MAX_ANSWER_BYTES,
+            "answer must be nonempty and at most {MAX_ANSWER_BYTES} bytes"
+        );
+        let p = self.pending_clarification.take().unwrap();
+        self.clarifications.push(Clarification {
+            request_id: p.request_id,
+            action_id: p.action_id,
+            stage: p.stage,
+            gate: p.gate,
+            role: p.role,
+            visit: p.visit,
+            question: p.question,
+            answer,
+            answered_at_unix: at_unix,
+        });
+        self.status = Status::Ready;
+        Ok(())
+    }
     /// Record an explicit approval of the exact reviewed checkpoint and continue the frozen route.
     pub fn approve(
         &mut self,
@@ -459,6 +606,7 @@ impl State {
             self.gate = Gate::Worker;
             self.review_cycles = 0;
             self.feedback.clear();
+            self.clarifications.clear();
             self.unblock_used = false;
             self.status = Status::Ready;
         }

@@ -194,6 +194,7 @@ fn reviewed_handoff_passes_only_the_accepted_worker_report() {
                 candidate_commit: Some("candidate".into()),
                 inspected_commit: None,
                 route: None,
+                question: None,
             },
         )
         .unwrap();
@@ -211,6 +212,7 @@ fn reviewed_handoff_passes_only_the_accepted_worker_report() {
                 candidate_commit: None,
                 inspected_commit: Some("candidate".into()),
                 route: None,
+                question: None,
             },
         )
         .unwrap();

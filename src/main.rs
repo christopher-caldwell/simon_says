@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use simon_says::{controller, routing::Status};
 use std::path::PathBuf;
@@ -73,7 +73,25 @@ enum Command {
         expected_action: String,
     },
     /// Continue a ready run. Uncertain preparation or running actions are never replayed.
-    Resume { run_dir: PathBuf },
+    Resume {
+        run_dir: PathBuf,
+        /// Resume only if this exact clarification was just answered and no action has started since.
+        #[arg(long)]
+        after_answer: Option<String>,
+    },
+    /// Answer the run's pending clarification question. Records the answer only; then `resume`.
+    Answer {
+        run_dir: PathBuf,
+        /// The `request_id` from `trace --json` (`state.pending_clarification`).
+        #[arg(long)]
+        request: String,
+        /// Answer text. Visible in process listings; prefer --stdin for private text.
+        #[arg(long, conflicts_with = "stdin", required_unless_present = "stdin")]
+        text: Option<String>,
+        /// Read the answer from standard input.
+        #[arg(long)]
+        stdin: bool,
+    },
     /// Approve the exact reviewed checkpoint and continue the frozen route.
     Approve {
         run_dir: PathBuf,
@@ -294,7 +312,36 @@ fn main() -> Result<()> {
             "{}",
             controller::request_cancel(&run_dir, &expected_action)?
         ),
-        Command::Resume { run_dir } => print_result(controller::execute(&run_dir)?)?,
+        Command::Resume {
+            run_dir,
+            after_answer,
+        } => print_result(controller::resume(&run_dir, after_answer.as_deref())?)?,
+        Command::Answer {
+            run_dir,
+            request,
+            text,
+            stdin,
+        } => {
+            use std::io::Read;
+            let answer = match text {
+                Some(text) => text,
+                None => {
+                    ensure!(stdin, "provide --text or --stdin");
+                    let mut bytes = Vec::new();
+                    std::io::stdin()
+                        .take(simon_says::routing::MAX_ANSWER_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)?;
+                    String::from_utf8(bytes).context("answer must be UTF-8")?
+                }
+            };
+            let record = controller::answer(&run_dir, &request, answer)?;
+            println!(
+                "{}",
+                serde_json::json!({"schema": 1, "result": "answered", "run_id": record.run_id,
+                    "request_id": request, "status": record.state.status,
+                    "next": format!("simon-says resume {}", run_dir.display())})
+            );
+        }
         Command::Approve {
             run_dir,
             expected_commit,

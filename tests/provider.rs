@@ -12,6 +12,7 @@ fn role(kind: &str, adapter: Option<&str>) -> Role {
         effort: None,
         profile: None,
         resume_worker_session: false,
+        clarification: false,
         timeout_seconds: None,
         args: vec![],
         scratch_env: Default::default(),
