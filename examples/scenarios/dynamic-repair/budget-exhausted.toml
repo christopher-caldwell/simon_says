@@ -1,0 +1,49 @@
+# max_stage_transitions = 4: a persistent issue stops the run before dispatching
+# work that cannot finish, with the reviewed checkpoint preserved.
+schema_version = 1
+name = "transition budget exhausted"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "stopped", reason = "transition limit reached", stage_transitions = 3 }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "issues"
+
+[[steps]]
+stage = "repair"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "repair"
+gate = "reviewer"
+outcome = "pass"
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "issues"
+
+[[steps]]
+stage = "repair"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "repair"
+gate = "reviewer"
+outcome = "pass"
+then = { status = "stopped", stop_reason = "transition limit reached", stage_transitions = 3, checkpoint = "advanced" }

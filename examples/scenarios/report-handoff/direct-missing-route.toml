@@ -1,0 +1,11 @@
+# A Worker-selected route is required; omitting it is rejected, not defaulted.
+schema_version = 1
+name = "direct completion without route is rejected"
+workflow = "../../report-handoff/workflow.toml"
+expect = { status = "rejected", reason = "requires a declared route" }
+
+[[steps]]
+stage = "observe"
+gate = "worker"
+outcome = "complete"
+then = { rejected = "requires a declared route" }

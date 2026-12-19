@@ -1,0 +1,14 @@
+# The shape of the historical failure: a blocked Worker response carrying a
+# prohibited commit field is rejected before any recovery role could run.
+# Reporting the defect with route `defect` (see the intended scenario) avoids it.
+schema_version = 1
+name = "invalid blocked collector envelope is rejected"
+workflow = "../../magic-study-repair/workflow.toml"
+expect = { status = "rejected", reason = "blocked worker cannot report commits" }
+
+[[steps]]
+stage = "collect"
+gate = "worker"
+outcome = "blocked"
+candidate_commit = "abc123"
+then = { rejected = "blocked worker cannot report commits" }

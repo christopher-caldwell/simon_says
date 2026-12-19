@@ -1,0 +1,17 @@
+# A Reviewer cannot select a route the frozen workflow does not declare.
+schema_version = 1
+name = "undeclared route is rejected"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "rejected", reason = "unknown route" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "skip_review"
+then = { rejected = "unknown route" }

@@ -1,0 +1,11 @@
+# `raw` supplies the exact response text; this one is not a valid envelope.
+schema_version = 1
+name = "malformed response is rejected"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "rejected", reason = "invalid action response" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+raw = '{"action_id": "$ACTION_ID", "outcome": "complete"}'
+then = { rejected = "invalid action response" }

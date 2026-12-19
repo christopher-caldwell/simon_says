@@ -1,0 +1,56 @@
+# Reviewed path with one changes-required correction, one repair and a clean rerun.
+# Each step names the action the controller must dispatch next, scripts that
+# role's response, and asserts the resulting transition. Candidate and
+# inspected commits are filled in by the runner.
+schema_version = 1
+name = "reviewed repair loop"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "complete", stage_transitions = 3 }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+then = { next_gate = "reviewer", checkpoint = "unchanged" }
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "changes_required"
+report = "Observation lacks the failing case."
+then = { next_stage = "simulate", next_gate = "worker", checkpoint = "unchanged", stage_transitions = 0 }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "issues"
+then = { transition_to = "repair", route = "issues", checkpoint = "advanced", next_stage = "repair", next_gate = "worker" }
+
+[[steps]]
+stage = "repair"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "repair"
+gate = "reviewer"
+outcome = "pass"
+then = { transition_to = "simulate", checkpoint = "advanced", next_gate = "worker" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "complete"
+
+[[steps]]
+stage = "simulate"
+gate = "reviewer"
+outcome = "pass"
+route = "clean"
+then = { transition_to = "complete", route = "clean", status = "complete", stage_transitions = 3 }

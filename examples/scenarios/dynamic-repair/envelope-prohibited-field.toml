@@ -1,0 +1,13 @@
+# Fail closed: a blocked Worker may not report a commit. This is an invalid
+# envelope, so the Unblocker is never reached (compare blocked-retry.toml).
+schema_version = 1
+name = "invalid blocked envelope is rejected"
+workflow = "../../dynamic-repair/workflow.toml"
+expect = { status = "rejected", reason = "blocked worker cannot report commits" }
+
+[[steps]]
+stage = "simulate"
+gate = "worker"
+outcome = "blocked"
+candidate_commit = "abc123"
+then = { rejected = "blocked worker cannot report commits" }

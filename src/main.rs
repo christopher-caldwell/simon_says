@@ -14,7 +14,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check a workflow definition and its authoritative references.
-    Validate { template: PathBuf },
+    Validate {
+        template: PathBuf,
+        /// Also print each stage's roles, routes and bounds.
+        #[arg(long)]
+        report: bool,
+    },
+    /// Run a deterministic scenario against a workflow without providers, commands or Git.
+    Scenario { scenario: PathBuf },
     /// Write a new integrity-checked snapshot.
     Freeze {
         template: PathBuf,
@@ -110,10 +117,15 @@ fn print_result(record: simon_says::store::RunRecord) -> Result<()> {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Validate { template } => {
+        Command::Validate { template, report } => {
             let s = simon_says::Snapshot::create(&template)?;
             println!("valid: {}", s.sha256);
+            if report {
+                let workflow: simon_says::Workflow = toml::from_str(&s.template)?;
+                print!("{}", simon_says::scenario::preflight_report(&workflow));
+            }
         }
+        Command::Scenario { scenario } => print!("{}", simon_says::scenario::run(&scenario)?),
         Command::Freeze { template, snapshot } => {
             let s = simon_says::Snapshot::create(&template)?;
             s.write_new(&snapshot)?;

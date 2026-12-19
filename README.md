@@ -23,6 +23,8 @@ cargo run --locked -- status /path/to/new-run
 - Let a declared route dispatch a repair role and return to verification. [Model dispatch example](examples/model-dispatch/README.md)
 - Use your own simulator and deck data with the Magic study template. [Magic example](examples/magic-study/README.md)
 
+Check a workflow's routes and bounds with `simon-says validate workflow.toml --report`, and test its intended paths with scripted responses using `simon-says scenario scenario.toml` ([scenario tests](docs/implementation/authoring-guide.md#preflight-and-scenario-tests)). Scenarios run no providers, commands or Git.
+
 For the TOML fields, action responses, and checkpoint rules, see the [workflow authoring guide](docs/implementation/authoring-guide.md).
 
 ## Inspect and recover a run

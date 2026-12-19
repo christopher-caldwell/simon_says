@@ -673,6 +673,7 @@ pub fn template_path(path: &str) -> PathBuf {
 mod git_process;
 
 pub mod routing;
+pub mod scenario;
 
 pub mod store;
 
