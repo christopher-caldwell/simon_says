@@ -35,34 +35,24 @@ handoffs in the study workflow.
   a reviewed script fix and a read-only reconciliation, but did not resume
   the study. No conclusion about deck optimization resulted.
 
-## Framework questions and remaining verification
+## What the runtime supports now
 
-The controller currently supports named workflow roles, stage transitions,
-declared routes, and bounded Worker/Reviewer/Unblocker
-handling. A stage can let either its Worker or its passing Reviewer select a declared
-route; an Unblocker cannot select one directly. A Worker-selected route still
-requires review of the candidate. Its Unblocker runs with
-read-only intent and cannot commit a repair. These are current implementation
-constraints, not requirements that every workflow have a supervisor. Whether the existing stage and route mechanisms can express the complete Magic
-supervisor → fixer → supervisor → retry cycle with the necessary context must be
-established with a small representative workflow and tests. If not, any added
-routing capability must be generic: Simon must not diagnose Magic failures or
-assume a supervisor or fixer exists in other workflows.
+A Worker can select a declared route directly when its stage has no Reviewer.
+If the stage has a Reviewer, the Reviewer chooses by default. The workflow can
+instead let the Worker propose a route, which takes effect once the Reviewer
+passes that candidate. A valid `blocked` response can invoke the configured
+Unblocker, whose role is to assess the blocker and request a bounded retry.
 
-A malformed protocol response currently stops the run rather than reaching a
-configured role. A bounded, generic way to make response errors observable to
-an authored role may be useful, but the observed failure alone does not prove a
-particular controller change is required: first establish whether an appropriate
-workflow can report and handle the underlying error with a valid envelope.
-Preserve action identity and avoid silently treating an invalid response as a
-valid outcome.
+A model Worker gets one request to correct malformed JSON or supply a missing
+required route on a valid completion. The action must still satisfy the response
+protocol and checkpoint checks. A malformed response remains distinct from a
+valid `blocked` outcome. [Recovery guide](../design/recovery.md)
 
-The requested end-to-end behavior remains unverified: a supervisor observing a
-real collection problem, a workflow-dispatched fixer addressing it, and the
-study continuing to a result without an operator creating intermediate
-workflows. Several sequential unattended research scenarios are also unverified.
-Use cheap deterministic fixtures first, then a bounded real run; stop broken
-paid work rather than allowing it to consume tokens without a result.
+The local repair fixtures exercise both direct and reviewed routing. The
+interrupted Magic study above still lacks a result from one workflow that
+observed the collection problem, dispatched the Fixer, and continued the same
+study. The native game diagnostic covers a narrower case with a separate
+baseline, repair, rebuild, and rerun. [Native game diagnostic](../../examples/magic-dynamic-game/README.md)
 
 ## Evidence
 

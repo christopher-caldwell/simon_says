@@ -17,7 +17,9 @@ Native agent streams must be valid JSON events and include their successful term
 
 For Codex, started items must have distinct nonempty IDs of at most 512 bytes and must complete in the same turn. At most 4,096 items may be outstanding at once; an update must refer to an outstanding item. A stream that exceeds these bounds stops as uncertain.
 
-A stage can choose a workflow-defined route. If it has no Reviewer, the Worker chooses the route in its completed response. If it has a Reviewer, the author chooses which of the two roles selects the route. For example, to dispatch a repair role only when an independently reviewed report finds an issue, and then rerun the original stage, use:
+## Route to another stage
+
+This workflow excerpt sends a reviewed issue to the repair stage, then returns to simulation.
 
 ```toml
 max_stage_transitions = 4
@@ -37,7 +39,13 @@ on_pass = "simulate"
 max_review_cycles = 2
 ```
 
-For a stage with `routes`, `on_pass` remains required and must match a declared destination. The controller binds the route to the inspected candidate, resolves the destination itself, and rejects missing, unknown or unauthorized labels. By default, a passing Reviewer supplies a `route` label from the stage's declared map. Set `route_selector = "worker"` in a stage to let its Worker select a declared label in its `complete` response. Simon records that selection with the candidate, supplies it to the Reviewer as `candidate_route`, and advances only after the Reviewer passes that exact candidate. A Reviewer can request changes if the candidate or selected route is unsuitable; the corrected Worker must select again. Unblockers and non-passing actions cannot select routes. `max_stage_transitions` counts accepted stage transitions including completion; the controller stops before starting a stage if there is no remaining transition budget to complete. Reset cannot extend this limit. Review corrections and Unblocker retries have their existing separate bounds.
+For a stage with `routes`, `on_pass` still needs to name a declared destination. The selected label determines where the run goes. Simon checks the label against the frozen route map.
+
+- With no Reviewer, the Worker returns `route` in its `complete` response. Simon checks the checkpoint and outputs before advancing.
+- With a Reviewer, the Reviewer returns `route` in its `pass` response by default.
+- With a Reviewer and `route_selector = "worker"`, the Worker returns `route` in its `complete` response. Simon gives the Reviewer that label as `candidate_route`. The route takes effect only after the Reviewer passes the exact candidate. If the Reviewer requests changes, the Worker selects a route again on its next completion.
+
+`max_stage_transitions` counts accepted transitions, including completion. Simon stops before dispatching work that cannot finish within the remaining budget. Reset leaves that limit in place. Review corrections and Unblocker retries have separate bounds.
 
 For compatibility, `last_transition.review_action` and `last_transition.reviewed_commit` retain their historical field names. In a direct handoff they identify the completing Worker and its mechanically checked checkpoint; they do not indicate an independent review.
 
@@ -104,11 +112,15 @@ print(json.dumps(response))
 
 Create `instructions.md` with the stage instructions, and `input.txt` with the input. Commit all four files, then run `simon-says validate workflow.toml` and `simon-says run /absolute/project/workflow.toml --project /absolute/project --run-dir /absolute/new/run`. The run directory's parent must exist. A command's stdout must contain the response envelope, not just its data artifact; write diagnostics to stderr. Simon can commit nonignored role work when the Worker omits `candidate_commit`. A Worker can still commit its own output and return the exact commit. In a reviewed stage, the Reviewer independently inspects the resulting exact candidate. In a real workflow, freeze every project-resident helper that affects checks or routing, including reviewer and Unblocker scripts, not only Worker scripts. The controller cannot infer those dependencies.
 
-Simon Says does not sandbox actions. Each command receives a writable private action scratch directory in `SIMON_SCRATCH` and the absolute JSON packet path in `SIMON_PACKET` and writes one JSON response to stdout. The packet includes action ID, stage, gate, frozen instructions/profile/schema, input and output paths, feedback, originating blocked gate, and checkpoint identities, declared reviewer route labels, and the preceding transition when present. Each response supplies `action_id`, `outcome`, nonempty `report`, optional `candidate_commit` and `inspected_commit` fields, and a `route` label when required by a routed reviewer pass. Valid outcomes:
+## Action responses
 
-| Gate | Outcomes | Required commit |
+Actions run with your user permissions. A command receives its scratch directory in `SIMON_SCRATCH` and the absolute path to its action packet in `SIMON_PACKET`. The packet records the action ID, stage, gate, frozen instructions, declared files, and any relevant feedback, routes, and checkpoint IDs.
+
+Write one JSON response to stdout with `action_id`, `outcome`, and a nonempty `report`. The role responsible for choosing a named route also returns `route` on `complete` or `pass`, as applicable. Include commit fields as described below.
+
+| Gate | Outcomes | Commit fields |
 | --- | --- | --- |
-| Worker | `complete`, `blocked` | `candidate_commit` on complete |
+| Worker | `complete`, `blocked` | `candidate_commit` is optional on `complete`. If omitted, Simon checkpoints the work. |
 | Reviewer | `pass`, `changes_required`, `blocked` | `inspected_commit` on every response |
 | Unblocker | `retry`, `blocked` | none |
 
@@ -116,9 +128,33 @@ A completing Worker can leave nonignored role work for Simon to checkpoint. Igno
 
 Each managed Git command has a fixed 60-second deadline and 64 MiB limit per output stream. A slow legitimate repository or checkout filter can exceed these bounds and stop the run; the deadline is not an automatic retry or rollback. Git preflight occurs before a run record exists, and a failed preflight can still have invoked trusted filters with external effects. Once checkout or an action may have started, a timeout leaves a durable uncertain initialization, preparation or running state requiring explicit reconciliation. On timeout the controller attempts to terminate the owned Git process group, but a stuck or escaped process can remain; verify processes exited before recovery. A cleanup timeout can occur after some verified review worktrees have been removed; inspect the remaining registrations and confirm processes exited before explicitly retrying cleanup.
 
-A report in the fixed action envelope may be a string or a nonempty JSON object; Simon preserves an object as opaque JSON feedback and does not route based on its contents. The next role receives the completed Worker’s report as `last_transition.report`; if a Reviewer passed it, `last_transition.review_report` carries that review too. JSON objects are delivered as JSON text. The Worker may omit `candidate_commit`; Simon checkpoints nonignored role work, or reuses HEAD when there are no changes. Simon validates identity, route, frozen files and declared output contracts before advancing. A Reviewer may echo the exact candidate commit in `candidate_commit`; it cannot name a different one, and `inspected_commit` must still match. For a legacy run stopped solely because a successful Reviewer echoed that same commit, `simon-says adopt-reviewer RUN --expected-action ACTION --expected-candidate COMMIT --acknowledge-external-effects` rechecks its captured action, frozen authority, both worktrees, and output contracts without rerunning the Reviewer. If the adoption check is interrupted, reconcile its processes and repeat with `--reconcile-check`.
+A report may be a string or a nonempty JSON object. Simon delivers the Worker's report to the next role in `last_transition.report`, with objects encoded as JSON text. Any passing review travels in `last_transition.review_report`. Only the declared `route` field selects a route.
 
-If a completed Worker stopped because its checkout contains ignored or untracked files, preserve and reconcile those files outside the checkout first. The same explicit adoption command also supports an older Worker stopped specifically because a nonempty object report was rejected as the wrong type. After verifying action processes and descendants have exited and reconciling external effects, `simon-says adopt-worker RUN --expected-action ACTION --expected-candidate COMMIT --acknowledge-external-effects` can recheck the recorded result and candidate and place it before an independent Reviewer without replaying the Worker. It supports only a recorded successful completed Worker with an intact response, matching frozen packet and invocation, valid outputs and no resumed input session. For an uncommitted controller-checkpointed response, pass the current HEAD as the expected pre-checkpoint commit; Simon creates and verifies the candidate without rerunning the role. It does not remove or move files. Worker records created by older versions with sandbox-wrapped invocations cannot be adopted by this version; use the prior binary for those records or reconcile them explicitly. Action records are not tamper-proof against coordinated same-user modification. Before checks that can run Git filters, adoption persists `adoption_checking`; if checking fails or is interrupted, `resume` and `reset` refuse it. After reconciling any check processes and external effects, repeat the command with the additional explicit `--reconcile-check` flag. Git cannot undo external effects, and escaped processes cannot be reliably detected.
+## Adopt a legacy Reviewer
+
+A Reviewer may echo the exact candidate in `candidate_commit` and must identify that same commit as `inspected_commit`. If an older run stopped solely because a successful Reviewer echoed its candidate, use:
+
+```sh
+simon-says adopt-reviewer RUN_DIR --expected-action ACTION --expected-candidate COMMIT \
+  --acknowledge-external-effects
+```
+
+Confirm the action and its descendants have exited and reconcile external effects first. Simon rechecks the recorded action, frozen workflow, both worktrees, and output contracts. If the adoption check is interrupted, reconcile its processes and repeat with `--reconcile-check`.
+
+## Adopt a completed Worker
+
+If a completed Worker stopped because its checkout contains ignored or untracked files, preserve and reconcile those files outside the checkout first. Adoption also supports older runs that stopped because Simon rejected a nonempty object report. Confirm that the action and its descendants have exited, then reconcile external effects before running the command.
+
+```sh
+simon-says adopt-worker RUN_DIR --expected-action ACTION --expected-candidate COMMIT \
+  --acknowledge-external-effects
+```
+
+Use the recorded candidate commit. If Simon still needs to checkpoint the work, pass the current Worker HEAD so Simon can verify the starting point and create the candidate. Adoption requires a successful recorded Worker with an intact response, matching packet and invocation, valid outputs, and no resumed provider session. Simon rechecks the result and records the next state. Inspect `status` before resuming.
+
+Older Worker invocations that used Simon's sandbox wrapper require the prior binary or manual reconciliation. Before checking Git, adoption records `adoption_checking`. If checking fails or is interrupted, reconcile the processes and external effects and repeat the adoption command with `--reconcile-check`. Adoption relies on local records and the same user trust boundary.
+
+## Project files and run context
 
 The engine validates mechanics and routes the Reviewer's decision; it does not decide whether that judgment is correct. Input files must be committed in the baseline or created and accepted by a previous stage. Template instructions and schemas are frozen in the run snapshot, not reread from the original template during execution. See the README's trust boundary before running untrusted code.
 

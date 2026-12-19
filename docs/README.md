@@ -1,6 +1,8 @@
 # Documentation guide
 
-This repository contains the design and an early implementation of a generic workflow runner. Execution and recovery exist, but v0 is not accepted. See [implementation status](implementation/status.md). Source-of-truth rules:
+To run your first workflow, start with the [data report tutorial](getting-started.md). For an existing run, see the [recovery guide](design/recovery.md). The [implementation status](implementation/status.md) records what works today and what remains for v0 acceptance.
+
+The planning documents cover the rest of the project.
 
 1. [Vision](vision.md) describes the problem and intended outcome.
 2. [Scope](scope.md) contains the normative v0 requirements and exclusions.
@@ -15,7 +17,7 @@ Vision → Scope → Architecture → Template → Agents/contracts → Git → 
 
 ## Document map
 
-- `design/`: proposed architecture, workflow definition, data and execution boundaries.
+- `design/` contains the proposed architecture, workflow design, and the current recovery guide.
 - `implementation/`: work breakdown, acceptance, and deliberate unresolved issues.
 - `examples/`: illustrative domain applications; do **not** treat sketches as an implemented parser contract.
 - `decisions/`: short records separating accepted choices from recommended defaults.

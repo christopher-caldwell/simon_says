@@ -1,49 +1,66 @@
 # Getting started with Simon Says
 
-Simon runs a workflow that you define. You describe the roles, their instructions, what they receive and produce, and where each stage may go next. Simon launches the configured roles, checks the declared files and checkpoints, and follows the workflow. The models or commands do the actual work and make domain judgments.
+## Run the data report
 
-## Start with an example
+On macOS, install Rust with Cargo, Git, and Python 3. From the root of the Simon Says checkout, run the block below. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
 
-- [CSV questions and analysis](../examples/csv-questions/README.md): three models prepare questions, run code, and answer from the results.
-- [Magic simulation](../examples/magic-study/README.md): four roles prepare a simulation, run it, optionally fix reported engine issues, and analyze the results.
-- [Deterministic data report](../examples/data-report/README.md): a local command example that does not require a model.
+```sh
+(
+  set -e
+  demo_dir=$(mktemp -d /tmp/simon-says-demo.XXXXXXXX)
+  project="$demo_dir/project"
+  run_dir="$demo_dir/run"
 
-The examples show workflow definitions, role instructions, and expected files. Model examples make real provider calls. The Magic template also needs the project's simulator and deck data.
+  mkdir "$project"
+  cp examples/data-report/*.md examples/data-report/*.json \
+    examples/data-report/*.py examples/data-report/workflow.toml "$project/"
+  git -C "$project" init -q
+  git -C "$project" config user.name "Simon Says Demo"
+  git -C "$project" config user.email "simon-demo@example.invalid"
+  git -C "$project" add .
+  git -C "$project" -c commit.gpgsign=false commit -qm "Add sample data workflow"
 
-## The pieces of a workflow
+  cargo run --locked -- validate "$project/workflow.toml"
+  cargo run --locked -- run "$project/workflow.toml" --project "$project" --run-dir "$run_dir"
+  cargo run --locked -- status "$run_dir"
+  cat "$run_dir/worktree/summary.json"
+  printf 'Demo files: %s\n' "$demo_dir"
+)
+```
 
-A workflow has a name, a starting stage, named roles, and stages. A role specifies how to launch a model or command. A stage gives that role instructions and declares the files it needs and produces. `on_pass` names the next stage. Named `routes` let a role select from destinations the workflow already permits.
+Look for `"status": "complete"` in the JSON and a mean of `7.0` in `summary.json`. Simon writes the results in the run's `worktree/`. The original demo checkout in `project/` stays at its starting commit. The run directory also holds the frozen workflow in `snapshot.json` and the action logs under `actions/`.
 
-For example, the Magic Supervisor can return `fix` or `analyze`. Simon does not decide whether a Magic engine issue is real. It reads the model's structured choice and follows the matching declared route.
+## Read the workflow
 
-The workflow's TOML file and referenced profiles, instructions, and schemas are frozen at the start. Template references are relative to the workflow file; stage input and output paths are relative to the Git project root. Add files to `frozen_project_files` when their tracked contents must remain fixed for the run. Declare `protected_inputs` when a later stage must not change an earlier stage's files.
+Open [the data report's `workflow.toml`](../examples/data-report/workflow.toml). `start = "validate"` selects the first stage. Each stage names its Worker and can also name a Reviewer and an Unblocker. The first stage reads `input.json` and writes `validation.json`. Its `on_pass` leads to the report stage, which reads that file and writes `summary.json`. The report stage's `on_pass = "complete"` ends the run.
 
-Every role receives an action packet that includes the role profile, stage instructions, declared files, the prior handoff, and optional original task context. Define the job in the profile: do not assume Simon knows what an Investigator, Supervisor, Fixer, or Analyzer should do.
+Paths to profiles, instructions, and schemas are relative to `workflow.toml`. Paths to stage inputs and outputs are relative to the Git project root. Simon freezes the definition and its referenced files at the start. Use `frozen_project_files` for tracked project files that must stay fixed throughout the run and `protected_inputs` for inputs a particular stage may read but must leave intact.
 
-## Reuse a workflow
+When a stage has named `routes`, the role selecting the route returns a declared label in the top level `route` field. A stage with no Reviewer lets its Worker choose. A reviewed stage uses the Reviewer by default. Set `route_selector = "worker"` to let the Worker propose a route that the Reviewer must pass. Without named routes, Simon follows `on_pass` once the stage passes its required checks. [Workflow authoring guide](implementation/authoring-guide.md)
 
-Keep the workflow and its role profiles the same when the task changes. Put the new question and supporting material in the run context and project input files. Assume every run can have different inputs. Each run has its own frozen snapshot, worktree, and records.
+## Run your own workflow
 
-For example, one Magic run can investigate improvements to a deck. A second run can use the first result and ask how the chosen deck performs against different opponents. Both runs use the same workflow. The Investigator prepares the task's simulation inputs as part of the run.
-
-Do not change a workflow just to accommodate a different question or dataset. Change it only when the user asks. If it cannot accept the requested input as written, report the limitation rather than silently altering the workflow.
-
-## Run and inspect
-
-Install Rust and install the CLI from this repository with `cargo install --path .`. For model roles, install and authenticate the configured provider CLI. Prepare a clean Git project containing the files the workflow needs, then run:
+Use `cargo run --locked --` from this checkout, or install the CLI with `cargo install --locked --path .` and use `simon-says` from any directory. If a role uses a model, install and authenticate the provider CLI configured for that role. Commit the required inputs to a clean Git project.
 
 ```sh
 simon-says validate /path/to/workflow.toml
-simon-says run /path/to/workflow.toml --project /path/to/project --run-dir /path/to/new-run --context /path/to/question.txt
+simon-says run /path/to/workflow.toml --project /path/to/project \
+  --run-dir /path/to/new-run --context /path/to/question.txt
 simon-says status /path/to/new-run
 ```
 
-The run directory must be new and outside the project checkout. The context file is optional. Simon creates an isolated worktree inside the run directory and keeps the action packets, model responses, logs, and state there. One `run` command continues until the workflow finishes, reaches a configured stop, or encounters an error.
+Choose a new run directory outside the project checkout and its Git common directory. Its parent must already exist. `--context` is optional. Simon freezes the supplied task text and includes it in every role's action packet along with the role instructions and any prior handoff.
 
-When a stage has routes, its model must return the selected label in the top level `route` field of its response. Simon permits only the declared labels. Reviewers and Unblockers are optional; define them only when the workflow needs them.
+Reuse a workflow when only the question or input files change. Give each run its own context, committed inputs, and run directory. Change the workflow when you need different roles, steps, or routes.
 
-## When a run stops
+## When a run pauses or stops
 
-Use `status` to see the current stage and reason. A blocked role without an Unblocker stops the run; the workflow does not silently skip it. A failed or interrupted action is not automatically replayed. Read the action records before deciding how to recover. The [recovery guide](design/recovery.md) covers reset and adoption commands.
+Start with `status`. It gives you the current stage, stop reason when available, and accepted checkpoint. Check the relevant action packet and logs under `actions/` before recovering a failed or interrupted run. [Recovery commands](design/recovery.md)
 
-The controller checks execution mechanics, including the files and checkpoints the workflow declares. A successful run does not prove that a model's judgment or an external tool's results are correct. Add review instructions or deterministic checks when your task needs them.
+Simon verifies the checkpoints and output contracts you declare. Use deterministic checks or a Reviewer when the work needs a judgment about the result itself.
+
+## More examples
+
+- Ask and answer questions about a dataset using three model roles. [CSV questions and analysis](../examples/csv-questions/README.md)
+- Normalize an expense file using a declared repair route and local Python commands. [Expense audit](../examples/data-dispatch/README.md)
+- Run a study with your own simulator and deck data. [Magic study template](../examples/magic-study/README.md)
