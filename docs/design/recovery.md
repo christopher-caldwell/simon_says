@@ -1,8 +1,30 @@
 # Inspect and recover a run
 
-Run `simon-says status RUN_DIR` first. The JSON shows `state.status`, the current stage and gate, the last accepted commit, the candidate when present, and the stop reason when available. You can read it while a run is active.
+Run `simon-says status RUN_DIR` (or `trace`, below) first. The JSON shows `state.status`, the current stage and gate, the last accepted commit, the candidate when present, and the stop reason when available. You can read it while a run is active.
 
 Look for `packet.json` and `invocation.json` under `actions/action-N/`, along with stdout, stderr, and any outcome or failure record. A process receipt can help trace a launch. A crash can leave the receipt missing, and the operating system can reuse process IDs.
+
+## Watch and trace
+
+`simon-says trace RUN_DIR [--json]` and `simon-says watch RUN_DIR [--json] [--timeout-seconds N]` are read-only. They never take the run lock, write, or signal a process, and a viewer can be closed or killed at any time without affecting the run. `watch` follows until the run completes, stops, needs an operator or has a recorded failure, and prints the allowed next steps. A `running` status is only what `state.json` last recorded; neither viewer infers that a controller or action process is alive. Output shows paths and byte counts for provider logs rather than their contents, and truncates reports.
+
+For each action, `disposition` separates a *recorded* outcome from a *committed* one, because `outcome.json` is written before validation: `committed` (applied to state), `outcome_recorded_not_committed` (current action, validation or acceptance did not complete), `reset_not_committed`, `cancelled_not_committed`, `in_flight`, `no_commit_record` (state moved on but no event; state is authoritative) and `unknown_legacy` (run predates `events.jsonl`; not reconstructed).
+
+## Cancel a running action
+
+```sh
+simon-says cancel RUN_DIR --expected-action action-N
+```
+
+The command checks that `action-N` is the recorded running action and that some process holds the run lock (a momentary shared advisory-lock probe, released at once; it can only make a controller starting in that instant fail to open the run, and it never creates the lock file). It then publishes `actions/action-N/cancel-request.json` (run id, action id, workflow digest) atomically without overwriting. It signals nothing and holds no lock afterwards. The viewers (`trace`, `watch`) never lock. A request is bound to that one action directory, so it never applies to a later action. An existing invalid, oversized or mismatched file is refused rather than called a request. The receipt is neutral: whether the controller honored the request is decided by the controller and shown by `trace`. Ordering, enforced only by the controller that owns the child:
+
+1. Request observed while the process runs (polled every 50 ms), or before launch: the controller kills the action's own process group, reaps the leader and requires the group to be empty. Format-correction invocations honour the same request.
+2. Request durable after the process exited but before the final check: the controller checks once after `outcome.json` is recorded (before any correction, checkpoint or transition) and once more immediately before applying the transition. A request seen at the first check leaves no checkpoint. A request first seen at the second check leaves the action unaccepted, but a checkpoint commit or correction output may already exist as unaccepted evidence; reset restores the recorded checkpoint. Either way no transition happens, a request can never cause a pass, and the recorded outcome is evidence only.
+3. The cutoff is that final check. A request that becomes durable after it loses, even if the state has not yet been saved, because the controller does not look again. Likewise for requests after the transition, approval or run end. Such requests are ignored and `trace` shows `late_not_applied`. A request published just before the cutoff may also lose; the command cannot know.
+
+A confirmed cancellation sets `stopped` ("cancelled by operator"), keeps stdout/stderr and any partial work, writes `cancel-outcome.json`, and dispatches nothing more; `resume` refuses. If the group could not be shown empty, the controller exits with the action still `running`: uncertain, with `failure.json`. In both cases reconcile external effects and use `reset --acknowledge-external-effects`; Simon never replays the action automatically.
+
+Limits: macOS, same user. Confirmation covers only the action's process group. Descendants that left it (new session or group), detached daemons and external effects (API calls, databases) are not stopped or undone. `cancel` refuses when no process holds the lock, because a stale `running` state gives no controller to act and Simon will not signal a recorded PID. Cancelling during preparation, approval, or adoption is refused. An approval or adoption check is not cancellable.
 
 ## Choose the command that matches the state
 

@@ -457,7 +457,88 @@ pub(crate) fn legacy_claude_worker_plan(
 /// path. Transport logs are exclusively created to prevent accidental reuse.
 /// A crash or error is uncertain; this function does not retry or clean up.
 pub fn invoke(plan: &InvocationPlan, action_dir: &Path) -> Result<InvocationOutcome> {
+    invoke_cancellable(plan, action_dir, None)
+}
+
+/// Durable operator request to stop one specific action, written by `simon-says cancel`
+/// into that action's directory. Only the controller that owns the child acts on it.
+pub const CANCEL_REQUEST: &str = "cancel-request.json";
+
+/// Identity a cancellation request must carry to apply to this action.
+pub struct CancelWatch {
+    pub path: PathBuf,
+    pub run_id: String,
+    pub action_id: String,
+    pub snapshot_digest: String,
+}
+impl CancelWatch {
+    /// True only for a complete request bound to this run, action and workflow.
+    /// A partial, unreadable or mismatched file is ignored (the trace reports it).
+    pub fn requested(&self) -> bool {
+        read_cancel_request(&self.path).is_some_and(|r| {
+            r["run_id"] == self.run_id
+                && r["action_id"] == self.action_id
+                && r["snapshot_digest"] == self.snapshot_digest
+        })
+    }
+}
+pub fn read_cancel_request(path: &Path) -> Option<Value> {
+    use std::io::Read;
+    const LIMIT: u64 = 4096;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut bytes = Vec::new();
+    options
+        .open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// A cancellation stopped (or tried to stop) the action. `confirmed` means the leader was
+/// reaped and the process group was observed empty; it never claims descendants that left
+/// the group or external effects were undone.
+#[derive(Debug)]
+pub struct Cancelled {
+    pub confirmed: bool,
+    pub launched: bool,
+    pub detail: String,
+}
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.detail)
+    }
+}
+impl std::error::Error for Cancelled {}
+
+pub fn invoke_cancellable(
+    plan: &InvocationPlan,
+    action_dir: &Path,
+    cancel: Option<&CancelWatch>,
+) -> Result<InvocationOutcome> {
     validate_invocation_env(plan)?;
+    if cancel.is_some_and(CancelWatch::requested) {
+        return Err(Cancelled {
+            confirmed: true,
+            launched: false,
+            detail: "cancellation was requested before the action process was launched".into(),
+        }
+        .into());
+    }
     let stdout_path = action_dir.join("stdout.txt");
     let stderr_path = action_dir.join("stderr.txt");
     let open = |path: &Path| {
@@ -562,6 +643,41 @@ pub fn invoke(plan: &InvocationPlan, action_dir: &Path) -> Result<InvocationOutc
             let reaped = crate::git_process::terminate_unreaped(&mut child);
             let message = format!("{error}; process-group termination attempted (leader reaped: {reaped}); processes and external effects remain uncertain");
             return Err(error.context(message));
+        }
+        if cancel.is_some_and(CancelWatch::requested) {
+            // The leader is unreaped, so its PID and group cannot have been reused.
+            let reaped = crate::git_process::terminate_unreaped(&mut child);
+            let _ = fs::File::open(&stdout_path).and_then(|f| f.sync_all());
+            let _ = fs::File::open(&stderr_path).and_then(|f| f.sync_all());
+            #[cfg(unix)]
+            let group_empty = reaped && {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    let rc = unsafe { libc::kill(-group, 0) };
+                    if rc != 0
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                    {
+                        break true;
+                    }
+                    if std::time::Instant::now() >= end {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+            #[cfg(not(unix))]
+            let group_empty = false;
+            let detail = if group_empty {
+                "cancelled on operator request; the action's process group was terminated and observed empty. Descendants that left the group and external effects are not covered".to_owned()
+            } else {
+                format!("cancellation was requested; termination was attempted (leader reaped: {reaped}) but the process group could not be shown empty; processes and external effects remain uncertain")
+            };
+            return Err(Cancelled {
+                confirmed: group_empty,
+                launched: true,
+                detail,
+            }
+            .into());
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -723,7 +839,7 @@ fn extract_native_text(stdout: &str, adapter: &str) -> Option<String> {
     response.or_else(|| {
         serde_json::from_str::<Value>(stdout)
             .ok()
-            .filter(&allowed)
+            .filter(allowed)
             .and_then(|v| final_text(&v))
     })
 }

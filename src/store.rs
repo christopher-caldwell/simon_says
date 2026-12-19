@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Append-only audit log beside `state.json`; absent for runs created before it existed.
+pub const EVENTS_FILE: &str = "events.jsonl";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRecord {
@@ -97,6 +100,71 @@ impl RunStore {
     }
     pub fn root(&self) -> &Path {
         &self.root
+    }
+    /// Append one audit event after the state change it describes was durably saved.
+    /// `state.json` stays authoritative: a crash or failure here only loses the audit
+    /// line, so callers ignore errors rather than misreport an already-committed change.
+    pub fn append_event(&self, kind: &str, mut data: serde_json::Value) {
+        let _ = (|| -> Result<()> {
+            self.verify_lock()?;
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            data["event"] = kind.into();
+            data["at_unix"] = at.into();
+            let mut line = serde_json::to_vec(&data)?;
+            line.push(b'\n');
+            let path = self.root.join(EVENTS_FILE);
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                ensure!(
+                    meta.is_file() && !meta.file_type().is_symlink(),
+                    "unsafe event log"
+                );
+            }
+            let mut options = OpenOptions::new();
+            options.append(true).create(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut file = options.open(path)?;
+            file.write_all(&line)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+    }
+    /// Whether some process currently holds the run's exclusive lock. This probes with a
+    /// shared lock that is released immediately; it never creates the lock file and is
+    /// used only by `cancel`, never by the read-only viewers.
+    pub fn lock_is_held(root: &Path) -> Result<bool> {
+        let path = root
+            .canonicalize()
+            .context("run directory not found")?
+            .join("lock");
+        let meta = fs::symlink_metadata(&path).context("run lock not found")?;
+        ensure!(
+            meta.is_file() && !meta.file_type().is_symlink(),
+            "unsafe run lock"
+        );
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path)?;
+        match FileExt::try_lock_shared(&file) {
+            Ok(()) => {
+                let _ = FileExt::unlock(&file);
+                Ok(false)
+            }
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
     /// Read a coherent status without creating or acquiring the run lock.
     /// State is atomically replaced by the writer; each returned record is
@@ -240,7 +308,7 @@ impl RunStore {
         }
     }
 }
-fn read_regular(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>> {
     let before =
         fs::symlink_metadata(path).with_context(|| format!("inspect {}", path.display()))?;
     ensure!(

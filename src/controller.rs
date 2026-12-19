@@ -232,6 +232,152 @@ pub(crate) fn checkpoint_worker(
     Ok(())
 }
 
+/// Audit that an action's recorded response was committed to `state.json`. Written after the
+/// state save; `state.json` stays authoritative if this line is lost.
+pub(crate) fn record_applied(
+    store: &RunStore,
+    record: &RunRecord,
+    action_id: &str,
+    via: &str,
+    response: &(String, Option<String>),
+    transitioned: bool,
+) {
+    let s = &record.state;
+    let mut event = json!({
+        "action_id": action_id, "via": via, "response_outcome": response.0,
+        "route": response.1, "status_after": s.status, "stage_after": s.stage,
+        "gate_after": s.gate, "stage_transitions": s.stage_transitions,
+        "accepted_commit": s.accepted_commit, "stop_reason": s.stop_reason,
+    });
+    if transitioned {
+        if let Some(t) = &s.last_transition {
+            event["transition"] = json!({"from": t.from_stage, "to": t.to_stage,
+                "route": t.selected_route, "commit": t.reviewed_commit,
+                "review_action": t.review_action});
+        }
+    }
+    store.append_event("applied", event);
+}
+/// Persist the cancellation audit. A confirmed stop moves the run to Stopped so nothing else
+/// is dispatched; an unconfirmed one returns the error and leaves the action uncertain.
+fn stop_cancelled(
+    store: &RunStore,
+    record: &mut RunRecord,
+    dir: &Path,
+    error: anyhow::Error,
+) -> Result<RunRecord> {
+    let cancelled = error
+        .downcast_ref::<provider::Cancelled>()
+        .context("not a cancellation")?;
+    let action_id = record.state.action_id.clone().unwrap_or_default();
+    let result = if cancelled.confirmed {
+        "confirmed"
+    } else {
+        "uncertain"
+    };
+    let audit = json!({"result": result, "action_id": action_id, "launched": cancelled.launched,
+        "detail": cancelled.detail,
+        "limits": "external effects and descendants outside the process group are not covered"});
+    let _ = write_result(&dir.join("cancel-outcome.json"), &audit);
+    store.append_event("cancelled", audit);
+    if !cancelled.confirmed {
+        return Err(error);
+    }
+    record.state.status = Status::Stopped;
+    record.state.stop_reason = Some(format!(
+        "cancelled by operator: {}; reset with --acknowledge-external-effects only after reconciling effects",
+        cancelled.detail
+    ));
+    store.save(record)?;
+    Ok(record.clone())
+}
+fn cancel_gate(
+    store: &RunStore,
+    record: &mut RunRecord,
+    dir: &Path,
+    watch: &provider::CancelWatch,
+    detail: &str,
+) -> Result<Option<RunRecord>> {
+    if !watch.requested() {
+        return Ok(None);
+    }
+    let error: anyhow::Error = provider::Cancelled {
+        confirmed: true,
+        launched: true,
+        detail: detail.into(),
+    }
+    .into();
+    stop_cancelled(store, record, dir, error).map(Some)
+}
+
+/// Durably ask the live controller to stop one named action. This takes no run lock and
+/// signals nothing itself: only the controller that owns the child process acts on the
+/// request, when it observes it before committing that action's result.
+pub fn request_cancel(run_dir: &Path, expected_action: &str) -> Result<String> {
+    let root = run_dir.canonicalize().context("run directory not found")?;
+    let record = RunStore::read_status(&root)?;
+    ensure!(
+        record.state.status == Status::Running
+            && record.state.action_id.as_deref() == Some(expected_action),
+        "action {expected_action} is not the recorded running action (status {:?}, action {:?}); nothing to cancel",
+        record.state.status,
+        record.state.action_id
+    );
+    ensure!(
+        RunStore::lock_is_held(&root)?,
+        "no process holds the run lock, so no controller can act on a request and the running state is stale; nothing written. Confirm processes exited, then use reset"
+    );
+    let dir = root.join("actions").join(expected_action);
+    let meta = fs::symlink_metadata(&dir)?;
+    ensure!(
+        meta.is_dir() && !meta.file_type().is_symlink() && dir.join("packet.json").is_file(),
+        "action directory is not ready for a request"
+    );
+    let path = dir.join(provider::CANCEL_REQUEST);
+    if fs::symlink_metadata(&path).is_ok() {
+        let same = provider::read_cancel_request(&path).is_some_and(|r| {
+            r["run_id"] == record.run_id
+                && r["action_id"] == expected_action
+                && r["snapshot_digest"] == record.snapshot_digest
+        });
+        ensure!(
+            same,
+            "a cancel-request.json already exists for {expected_action} but is invalid, oversized or bound to something else; the controller ignores it and no request was made. Inspect it with simon-says trace"
+        );
+        return Ok(format!(
+            "a valid cancellation request for {expected_action} already exists; check simon-says trace {}",
+            root.display()
+        ));
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let request = json!({"schema_version": 1, "run_id": record.run_id, "action_id": expected_action,
+        "snapshot_digest": record.snapshot_digest, "requested_at_unix": at, "requester_pid": std::process::id()});
+    // Complete content or no file: write privately, then publish without overwriting.
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer_pretty(&mut temp, &request)?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(&path) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(format!(
+            "a request file for {expected_action} appeared concurrently; check simon-says trace {}",
+            root.display()
+        ))
+        }
+        Err(e) => return Err(e.error.into()),
+    }
+    fs::File::open(&dir)?.sync_all()?;
+    // Deliberately no re-read of the state: the controller may already have acted. Whether it
+    // honored the request or it was late is decided by the controller and recorded for trace.
+    Ok(format!(
+        "cancellation request for {expected_action} published. The controller stops the action only if it observes the request before its final check ahead of applying the result; otherwise the request is late and ignored. Check simon-says trace {} for the outcome (honored_* or late_not_applied)",
+        root.display()
+    ))
+}
+
 pub fn status(run_dir: &Path) -> Result<RunRecord> {
     RunStore::read_status(run_dir)
 }
@@ -277,6 +423,11 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
     // controller invocation and current stage visit. It is deliberately never
     // persisted or recovered after a crash, reset, or explicit resume.
     let mut worker_session: Option<(String, String, String)> = None;
+    store.append_event(
+        "controller_started",
+        json!({"pid": std::process::id(), "next_action": record.next_action,
+               "stage": record.state.stage, "gate": record.state.gate}),
+    );
     loop {
         if record.state.status != Status::Ready {
             break;
@@ -376,7 +527,21 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
         plan.scratch = Some(scratch);
         plan.env = scratch_env;
         let dir = store.begin(&mut record, &packet, &plan)?;
-        let outcome = provider::invoke(&plan, &dir)?;
+        let watch = provider::CancelWatch {
+            path: dir.join(provider::CANCEL_REQUEST),
+            run_id: record.run_id.clone(),
+            action_id: action_id.clone(),
+            snapshot_digest: snapshot.sha256.clone(),
+        };
+        let outcome = match provider::invoke_cancellable(&plan, &dir, Some(&watch)) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if error.downcast_ref::<provider::Cancelled>().is_some() {
+                    return stop_cancelled(store, &mut record, &dir, error);
+                }
+                return Err(error);
+            }
+        };
         let observed = store.load();
         let authority_matches =
             observed
@@ -408,6 +573,11 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             "action packet or invocation changed during execution"
         );
         write_result(&dir.join("outcome.json"), &outcome)?;
+        // Cancellation ordering, check 1: a request durable before this point wins over an
+        // outcome that is only recorded evidence. Nothing is corrected, checkpointed or applied.
+        if let Some(stopped) = cancel_gate(store, &mut record, &dir, &watch, "cancellation was requested after the process exited but before its outcome was accepted; the recorded outcome was not applied")? {
+            return Ok(stopped);
+        }
         ensure!(
             outcome.success,
             "action {action_id} failed with exit {:?}; reset required",
@@ -455,7 +625,17 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             fs::File::open(&dir)?.sync_all()?;
             record.state.stop_reason = Some("response format correction in progress".into());
             store.save(&record)?;
-            let corrected = provider::invoke(&correction_plan, &correction_dir)?;
+            let corrected =
+                match provider::invoke_cancellable(&correction_plan, &correction_dir, Some(&watch))
+                {
+                    Ok(corrected) => corrected,
+                    Err(error) => {
+                        if error.downcast_ref::<provider::Cancelled>().is_some() {
+                            return stop_cancelled(store, &mut record, &dir, error);
+                        }
+                        return Err(error);
+                    }
+                };
             let observed = store.load();
             let authority_matches = observed.as_ref().is_ok_and(|(saved, frozen)| {
                 serde_json::to_value(saved).ok() == serde_json::to_value(&record).ok()
@@ -552,8 +732,22 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
         }
         let reviewer_pass = gate == Gate::Reviewer && response.outcome == "pass";
         let transitions_before = record.state.stage_transitions;
+        // Check 2, the commit point: the last look before the outcome is applied. After the
+        // state is saved below, a later request is late and cannot affect this action.
+        if let Some(stopped) = cancel_gate(store, &mut record, &dir, &watch, "cancellation was requested before the result was applied; the checked result was not accepted and any checkpoint commit remains unaccepted evidence")? {
+            return Ok(stopped);
+        }
+        let response_summary = (response.outcome.clone(), response.route.clone());
         record.state.apply(&workflow, response)?;
         store.save(&record)?;
+        record_applied(
+            store,
+            &record,
+            &action_id,
+            "controller",
+            &response_summary,
+            record.state.stage_transitions != transitions_before,
+        );
         if record.state.stage_transitions != transitions_before {
             worker_session = None;
         } else if gate == Gate::Worker {
@@ -711,6 +905,7 @@ pub fn approve(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
+    let review_action = pending.review_action.clone();
     record.state.approve(
         &workflow,
         expected_commit,
@@ -720,6 +915,13 @@ pub fn approve(
         note,
     )?;
     store.save(&record)?;
+    store.append_event(
+        "approved",
+        json!({"approval_id": expected_approval, "commit": expected_commit,
+               "review_action": review_action, "status_after": record.state.status,
+               "stage_after": record.state.stage, "stage_transitions": record.state.stage_transitions,
+               "transition": record.state.last_transition.as_ref().map(|t| json!({"from": t.from_stage, "to": t.to_stage, "route": t.selected_route, "commit": t.reviewed_commit}))}),
+    );
     Ok(record)
 }
 /// Explicit operator acknowledgment is required because Git cannot undo external effects.
@@ -765,10 +967,13 @@ pub fn reset(run_dir: &Path, acknowledge_external_effects: bool) -> Result<()> {
     }
     let checkpoint = recovery_commit(&record.state).to_owned();
     worktree.reset_to(&checkpoint)?;
+    let reset_event = json!({"from_status": record.state.status, "action_id": record.state.action_id,
+        "stop_reason": record.state.stop_reason, "restored_commit": checkpoint});
     if approval_checking {
         record.state.status = Status::AwaitingApproval;
         record.state.stop_reason = None;
         store.save(&record)?;
+        store.append_event("reset", reset_event);
         return Ok(());
     }
     if record.state.gate == Gate::Unblocker {
@@ -787,6 +992,7 @@ pub fn reset(run_dir: &Path, acknowledge_external_effects: bool) -> Result<()> {
     record.state.stop_reason = None;
     record.state.unblock_used = false;
     store.save(&record)?;
+    store.append_event("reset", reset_event);
     Ok(())
 }
 

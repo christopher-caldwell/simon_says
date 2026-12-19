@@ -55,7 +55,7 @@ Reuse a workflow when only the question or input files change. Give each run its
 
 ## When a run pauses or stops
 
-Start with `status`. It gives you the current stage, stop reason when available, and accepted checkpoint. Check the relevant action packet and logs under `actions/` before recovering a failed or interrupted run. [Recovery commands](design/recovery.md)
+Start with `status`, or `trace` for the per-action history and next steps (`watch` follows a live run without touching it). It gives you the current stage, stop reason when available, and accepted checkpoint. Check the relevant action packet and logs under `actions/` before recovering a failed or interrupted run. [Recovery commands](design/recovery.md)
 
 Simon verifies the checkpoints and output contracts you declare. Use deterministic checks or a Reviewer when the work needs a judgment about the result itself.
 
