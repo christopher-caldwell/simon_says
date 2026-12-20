@@ -1,5 +1,7 @@
 # Optional Smaller Talk bridge
 
+[Architecture and operator guide](guide.md) · [Experiment record](evidence.md) · [Ownership decision](../../docs/decisions/0007-optional-host-bridge.md)
+
 Connect [a workspace of reusable workflows](#workspace-launches) or individual Simon runs to one existing chat. Use **Reply** to answer a pending question or **Add to draft** to discuss it in Smaller Talk. Only Reply can resume the workflow.
 
 The adapter uses Python 3.9+ and the Simon CLI. Both applications work independently without it. No browser, model relay or network listener is required.

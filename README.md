@@ -4,6 +4,8 @@ Simon Says runs local workflows one stage at a time. A TOML file defines which c
 
 Simon currently supports macOS. This is an early runtime with open v0 acceptance work. [Implementation status](docs/implementation/status.md)
 
+[Optional chat integration](integrations/smaller-talk/guide.md) · [Workspace setup](integrations/smaller-talk/README.md) · [Experiments and limitations](integrations/smaller-talk/evidence.md)
+
 ## Try it
 
 Run the included data report with Rust, Git, and Python 3. It needs no model account or separate project. [Getting started](docs/getting-started.md#run-the-data-report)

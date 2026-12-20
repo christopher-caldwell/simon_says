@@ -14,3 +14,5 @@ For unresolved design details see [open questions](../implementation/open-questi
 - [ADR-0005: Separate runtime repository](0005-separate-runtime-repository.md) — implementation decision adapting the sibling-crate proposal to separate repository ownership.
 
 - [ADR-0006: Workflow-defined role routing](0006-workflow-defined-role-routing.md) — user direction for authored roles and dynamic dispatch; bounded reviewer-selected routes are the initial implementation.
+
+- [ADR-0007: Optional integration through a bridge](0007-optional-host-bridge.md) — agreed ownership boundaries for execution, communication and replaceable views. Packaging and chat binding remain open.

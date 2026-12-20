@@ -6,6 +6,8 @@ The [observed autonomy gaps](autonomy-gaps.md) document controller and workflow 
 
 ## Implemented
 
+- [Operator clarification](../design/clarification.md) pauses an opted-in role for a targeted answer. A separate [optional adapter](../../integrations/smaller-talk/guide.md) launches configured workflows and relays questions to a bound chat. A combined launch panel and dynamic chat binding remain open.
+
 - Simon can checkpoint nonignored role work when the Worker omits the commit; invalid identities and routes stop before a checkpoint. Reviewers inspect the resulting exact candidate.
 - Direct stages can pass reports to the next role without creating output files or Git commits when the checkout is clean. The next packet contains `last_transition.report`; structured reports are JSON text. Reviewed stages pass the accepted Worker report.
 - Direct role-to-role stages may omit Reviewer and Unblocker; the Worker selects declared routes and validated checkpoints advance directly. A blocked action without an Unblocker stops. Independent review remains available where configured.
