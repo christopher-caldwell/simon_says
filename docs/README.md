@@ -1,6 +1,6 @@
 # Documentation guide
 
-To run your first workflow, start with the [data report tutorial](getting-started.md). For an existing run, see the [recovery guide](design/recovery.md). The [implementation status](implementation/status.md) records what works today and what remains for v0 acceptance.
+To write a workflow or ask an agent to build one, start with the [authoring guide](implementation/authoring-guide.md). To run your first workflow, start with the [data report tutorial](getting-started.md). For an existing run, see the [recovery guide](design/recovery.md). The [implementation status](implementation/status.md) records what works today and what remains for v0 acceptance.
 
 The planning documents cover the rest of the project.
 
@@ -11,7 +11,7 @@ The planning documents cover the rest of the project.
 5. [Implementation plan](implementation/plan.md) defines a safe development sequence; [acceptance](implementation/acceptance.md) defines what must be demonstrated.
 6. [Open questions](implementation/open-questions.md) tracks choices not resolved by these documents.
 
-## Read in this order
+## Background reading for engine contributors
 
 Vision → Scope → Architecture → Template → Agents/contracts → Git → Recovery → Authoring → Implementation → Acceptance → Open questions → Example.
 
