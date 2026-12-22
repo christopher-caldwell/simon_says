@@ -63,4 +63,4 @@ Simon verifies the checkpoints and output contracts you declare. Use determinist
 
 - Ask and answer questions about a dataset using three model roles. [CSV questions and analysis](../examples/csv-questions/README.md)
 - Normalize an expense file using a declared repair route and local Python commands. [Expense audit](../examples/data-dispatch/README.md)
-- Run a study with your own simulator and deck data. [Magic study template](../examples/magic-study/README.md)
+- Split a task among workers with a coordinator. [Offline fan-out](../examples/fanout-offline/README.md)

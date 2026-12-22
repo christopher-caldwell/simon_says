@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "responses": [
+    {"stage": "draft", "gate": "worker", "role": "writer", "outcome": "complete",
+     "report": "First draft.", "writes": {"result.json": "{\"summary\": \"draft one\"}\n"}},
+    {"stage": "draft", "gate": "reviewer", "role": "checker", "outcome": "changes_required",
+     "report": "Make the summary specific."},
+    {"stage": "draft", "gate": "worker", "role": "writer", "outcome": "complete",
+     "report": "Corrected draft.", "writes": {"result.json": "{\"summary\": \"draft two, specific\"}\n"}},
+    {"stage": "draft", "gate": "reviewer", "role": "checker", "outcome": "pass",
+     "report": "Accepted."}
+  ]
+}

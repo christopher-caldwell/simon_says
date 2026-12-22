@@ -265,9 +265,17 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
         .ok()
         .and_then(|(_, snapshot)| snapshot.continuation)
         .and_then(|lineage| serde_json::to_value(lineage).ok());
+    let max_attempts = RunStore::read_verified(&root)
+        .ok()
+        .and_then(|(_, snapshot)| toml::from_str::<crate::Workflow>(&snapshot.template).ok())
+        .and_then(|w| w.stages.get(&state.stage).and_then(|s| s.max_attempts));
+    let agent_fixtures = RunStore::read_verified(&root)
+        .ok()
+        .and_then(|(_, snapshot)| crate::fixtures::summary(&snapshot, &root.join("actions")));
     Ok(json!({
         "schema": 1,
         "continuation": continuation,
+        "agent_fixtures": agent_fixtures,
         "observed_at_unix": now(),
         "run_dir": root,
         "run_id": record.run_id,
@@ -275,6 +283,7 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
         "state": {
             "status": state.status, "stage": state.stage, "gate": state.gate, "action_id": state.action_id,
             "review_cycles": state.review_cycles, "stage_transitions": state.stage_transitions,
+            "stage_attempts": state.stage_attempts, "max_attempts": max_attempts,
             "accepted_commit": state.accepted_commit, "candidate_commit": state.candidate_commit,
             "candidate_route": state.candidate_route, "stop_reason": state.stop_reason,
             "pending_approval": state.pending_approval,
@@ -416,11 +425,18 @@ pub fn render(view: &Value) -> String {
         opt(&s["action_id"]),
     );
     out.push_str(&format!(
-        "accepted={} candidate={} candidate_route={} review_cycles={} stage_transitions={} approvals={}\n",
+        "accepted={} candidate={} candidate_route={} review_cycles={} stage_transitions={} stage_attempts={}/{} approvals={}\n",
         short(&s["accepted_commit"]), short(&s["candidate_commit"]), opt(&s["candidate_route"]),
-        s["review_cycles"], s["stage_transitions"], s["approvals"],
+        s["review_cycles"], s["stage_transitions"], s["stage_attempts"],
+        s["max_attempts"].as_u64().map_or("unbounded".to_string(), |m| m.to_string()), s["approvals"],
     ));
     out.push_str(&format!("liveness: {}\n", opt(&view["liveness"])));
+    if let Some(f) = view["agent_fixtures"].as_object() {
+        out.push_str(&format!(
+            "agent fixtures: sha256={} served={}/{} (native agent roles are scripted; command roles run for real)\n",
+            opt(&f["sha256"]), opt(&f["served"]), opt(&f["responses"]),
+        ));
+    }
     if let Some(c) = view["continuation"].as_object() {
         out.push_str(&format!(
             "continuation of {} (digest {}) at checkpoint {} workflow {}; reason: {}\n",
@@ -444,7 +460,8 @@ pub fn render(view: &Value) -> String {
     if let Some(reason) = s["stop_reason"].as_str() {
         out.push_str(&format!("stop reason: {}\n", excerpt(reason)));
     }
-    if let Some(p) = s["pending_approval"].as_object() {
+    let p = &s["pending_approval"];
+    if p.is_object() {
         out.push_str(&format!(
             "pending approval: id={} stage={} commit={} route={}\n",
             opt(&p["approval_id"]),

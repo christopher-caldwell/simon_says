@@ -1,6 +1,6 @@
 # V0 implementation plan
 
-**Implementation status: partial; see [status](status.md).** This plan is sequenced to preserve the working Orchestrate Build product while proving the generic engine on a real Magic simulation pipeline.
+**Implementation status: partial; see [status](status.md).** This plan is sequenced to preserve the working Orchestrate Build product while proving the generic engine on an independently maintained simulation pipeline.
 
 ## Stage 0 — Baseline and characterization
 
@@ -55,7 +55,7 @@
 **Goal:** prove the workflow *definition* changes per problem while the code remains constant.
 
 - Add a versioned authoring guide or thin skill (`flow author` or similar), plus `flow validate` diagnostics actionable by a model.
-- Build a real Magic deck simulation template using existing simulation commands (no fake “simulate” shell echo as the sole proof).
+- Exercise the external Magic study with its real simulator and inputs through the published CLI.
 - Make one Reviewer intentionally request changes, one Worker deliberately block, and use Unblocker retry.
 - Create a second materially different example (e.g., data validation/reporting) and run it with unchanged engine code.
 - Validate cost intent by assigning cheap/provider-specific routine workers and more capable reviewers only where required; do not claim measured savings unless tracked.

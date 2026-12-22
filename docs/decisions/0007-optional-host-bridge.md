@@ -1,6 +1,6 @@
 # ADR-0007 — Optional integration through a bridge
 
-**Status** · User direction agreed for ownership and independence. Host APIs, launch UX, graph libraries and packaging remain implementation choices. Recorded 2026-12-19.
+**Status** · User direction agreed for ownership and independence. Host APIs, launch UX and graph libraries remain implementation choices. Separate repositories confirmed 2026-12-21. Recorded 2026-12-19.
 
 ## Problem
 
@@ -8,7 +8,7 @@ A developer wants to reuse a bug workflow for many tickets, follow the work visu
 
 ## Decision
 
-Simon owns execution and durable evidence. A host owns its conversations, composer, permissions and native surfaces. **Only an optional adapter understands both contracts.** It may optimize for a particular host. It lives under [integrations](../../integrations/smaller-talk/README.md) today. Separate packaging is possible without changing this dependency rule.
+Simon owns execution and durable evidence. A host owns its conversations, composer, permissions and native surfaces. **Only an optional adapter understands both contracts.** It may optimize for a particular host. It lives in its own repository. Each product builds and runs on its own. Workflow owners keep their projects, tools and run data separately.
 
 ```text
 Host UI and storage  ← generic host protocols ← optional adapter → Simon CLI → Rust controller
@@ -38,4 +38,4 @@ Arrows show what the adapter depends on. Data travels both ways. The controller 
 
 Remove the adapter and run a clarification entirely by CLI. Close the panel and answer in chat. Remove either example panel and use the other without rebuilding the host. Replace the renderer without changing a workflow, question ID or launch receipt. Trace a response back to its frozen role and visit without consulting chat text. A failure identifies a dependency to fix.
 
-See the [integration handoff](../../integrations/smaller-talk/guide.md) for what has actually passed, the remaining binding gap and the next experiment. This decision does not promote an optional interface into the [v0 acceptance matrix](../implementation/acceptance.md).
+Adapter setup and verification belong with the adapter. The [v0 acceptance matrix](../implementation/acceptance.md) covers the standalone engine.

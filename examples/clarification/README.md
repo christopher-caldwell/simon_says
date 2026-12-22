@@ -13,5 +13,3 @@ simon-says resume <run>              # a fresh planner action receives the answe
 Only the asking role (same gate, same stage visit) receives the answer, in
 `packet.clarification.answers`; `run_context` is unchanged. Approval is still required before
 `finish`. Contract: [clarification design](../../docs/design/clarification.md).
-
-For optional chat delivery, see the [Smaller Talk adapter](../../integrations/smaller-talk/README.md).

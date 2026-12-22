@@ -40,6 +40,10 @@ pub struct InvocationPlan {
     /// Exact workflow-authored environment paths, resolved under this action's scratch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, PathBuf>,
+    /// Set when frozen `--agent-fixtures` replace this native agent role. The adapter is then
+    /// `fixture`; nothing is launched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture: Option<crate::fixtures::FixtureCall>,
 }
 
 fn default_timeout() -> u64 {
@@ -81,7 +85,7 @@ pub(crate) fn validate_recorded_outcome(
         outcome.success && outcome.exit_code == Some(0),
         "recorded provider outcome did not succeed"
     );
-    let (response, session) = if plan.adapter == "command" {
+    let (response, session) = if plan.adapter == "command" || plan.adapter == "fixture" {
         (Some(stdout.to_owned()), None)
     } else {
         ensure!(
@@ -320,6 +324,7 @@ pub fn prepare_with_session(
         timeout_seconds: role.timeout_seconds.unwrap_or_else(default_timeout),
         scratch: None,
         env: BTreeMap::new(),
+        fixture: None,
     })
 }
 
@@ -539,6 +544,14 @@ pub fn invoke_cancellable(
         }
         .into());
     }
+    if let Some(call) = &plan.fixture {
+        ensure!(plan.adapter == "fixture", "fixture plan has a live adapter");
+        return crate::fixtures::serve(call, &plan.cwd, action_dir);
+    }
+    ensure!(
+        plan.adapter != "fixture",
+        "fixture adapter without a fixture"
+    );
     let stdout_path = action_dir.join("stdout.txt");
     let stderr_path = action_dir.join("stderr.txt");
     let open = |path: &Path| {
@@ -645,8 +658,23 @@ pub fn invoke_cancellable(
             return Err(error.context(message));
         }
         if cancel.is_some_and(CancelWatch::requested) {
-            // The leader is unreaped, so its PID and group cannot have been reused.
-            let reaped = crate::git_process::terminate_unreaped(&mut child);
+            // A fan-out supervisor must relay cancellation to child controllers before
+            // its own group is killed. Each child provider has a separate process group.
+            let mut reaped = false;
+            if plan.adapter == "command"
+                && plan.argv.first().is_some_and(|a| a == "fanout")
+                && plan.argv.get(1).is_some_and(|a| a == "run")
+            {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                while std::time::Instant::now() < until {
+                    if child.try_wait()?.is_some() {
+                        reaped = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+            let reaped = reaped || crate::git_process::terminate_unreaped(&mut child);
             let _ = fs::File::open(&stdout_path).and_then(|f| f.sync_all());
             let _ = fs::File::open(&stderr_path).and_then(|f| f.sync_all());
             #[cfg(unix)]
@@ -836,12 +864,44 @@ fn extract_native_text(stdout: &str, adapter: &str) -> Option<String> {
             response = final_text(&value);
         }
     }
-    response.or_else(|| {
-        serde_json::from_str::<Value>(stdout)
-            .ok()
-            .filter(allowed)
-            .and_then(|v| final_text(&v))
-    })
+    response
+        .or_else(|| {
+            serde_json::from_str::<Value>(stdout)
+                .ok()
+                .filter(allowed)
+                .and_then(|v| final_text(&v))
+        })
+        .map(|text| {
+            // Some native providers fence the entire JSON response despite the prompt.
+            // Strip only the outer delimiter. The caller still parses one strict response.
+            let trimmed = text.trim();
+            let Some((header, rest)) = trimmed.split_once('\n') else {
+                return text;
+            };
+            if matches!(header.trim_end(), "```json" | "```") {
+                if let Some(body) = rest.strip_suffix("\n```") {
+                    return body.trim().to_owned();
+                }
+            }
+            text
+        })
+}
+
+#[test]
+fn native_json_fence_is_only_an_outer_delimiter() {
+    for (text, expected) in [
+        ("```json\n{}\n```", "{}"),
+        ("```\r\n{}\r\n```", "{}"),
+        ("before\n```json\n{}\n```", "before\n```json\n{}\n```"),
+        ("```json\n{}\n``` after", "```json\n{}\n``` after"),
+    ] {
+        let event =
+            serde_json::json!({"type":"result","subtype":"success","is_error":false,"result":text});
+        assert_eq!(
+            extract_native_text(&event.to_string(), "claude").as_deref(),
+            Some(expected)
+        );
+    }
 }
 
 fn native_terminal_success(stdout: &str, adapter: &str) -> bool {

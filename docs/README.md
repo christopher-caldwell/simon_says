@@ -17,9 +17,9 @@ Vision → Scope → Architecture → Template → Agents/contracts → Git → 
 
 ## Document map
 
-- `design/` contains the proposed architecture, workflow design, the current recovery guide and [continuation](design/continuation.md) of a stopped run in a linked successor, and operator [clarification](design/clarification.md).
+- `design/` contains the proposed architecture, workflow design, the current recovery guide and [continuation](design/continuation.md) of a stopped run in a linked successor, operator [clarification](design/clarification.md), and [agent coordination and fan-out](design/agent-coordination.md).
 - `implementation/`: work breakdown, acceptance, and deliberate unresolved issues.
-- `examples/`: illustrative domain applications; do **not** treat sketches as an implemented parser contract.
+- [Examples](../examples/) demonstrate reusable workflow mechanics with small, self-contained inputs.
 - `decisions/`: short records separating accepted choices from recommended defaults.
 - `references/`: facts and limitations of the existing tools, grounded in source links.
 

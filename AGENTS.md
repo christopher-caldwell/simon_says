@@ -6,6 +6,8 @@ This repository contains an **early generic runtime**, not an accepted v0 releas
 
 A stable Rust execution engine must run new model-authored workflows without requiring engine-code edits. A stage may dispatch its configured role directly to the next stage; review and unblocking are workflow choices. Preserve Orchestrate's durable Worker/Reviewer/Unblocker feedback and Git-checkpoint safety when those mechanisms are configured.
 
+Keep the engine independent of specific hosts and working projects. Put host adapters in separate repositories. Keep domain workflows, their tools, operational data and run evidence with their owners. Examples here should be small, self-contained demonstrations of engine behavior.
+
 ## Reuse workflows with new inputs
 
 The workflow defines the roles, their responsibilities, and the permitted handoffs. Treat it as reusable. Assume each run may have a different question and different supporting inputs. Provide those as run context and project input files, not as changes to the workflow or its role profiles.

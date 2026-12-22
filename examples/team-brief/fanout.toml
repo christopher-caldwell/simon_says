@@ -1,0 +1,9 @@
+schema_version = 1
+coordinator = "planner"
+child_workflow = "luna.toml"
+worker_workflows = { w2 = "haiku.toml", w4 = "haiku.toml", w6 = "haiku.toml" }
+max_workers = 6
+max_coordinator_calls = 10
+max_wait_seconds = 90
+peer_timeout_seconds = 35
+verify = ["python3", "-B", "publish.py", "--check"]

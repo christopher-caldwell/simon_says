@@ -1,6 +1,6 @@
 //! Pure transition logic; execution and checkpoint checks are in the controller.
-use crate::Workflow;
-use anyhow::{ensure, Result};
+use crate::{Stage, Workflow};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,6 +153,10 @@ pub struct State {
     /// Cumulative accepted transitions; never reset during correction or reset.
     #[serde(default)]
     pub stage_transitions: u32,
+    /// Worker dispatches by Simon in the current stage visit. Counted when the action
+    /// becomes running; cleared only when the stage advances, never by reset or resume.
+    #[serde(default)]
+    pub stage_attempts: u32,
     #[serde(default)]
     pub last_transition: Option<Transition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +184,7 @@ impl State {
             approvals: Vec::new(),
             pending_approval: None,
             stage_transitions: 0,
+            stage_attempts: 0,
             last_transition: None,
             pending_clarification: None,
             clarifications: Vec::new(),
@@ -193,9 +198,22 @@ impl State {
             "action can only start from ready or matching preparation"
         );
         ensure!(!action_id.trim().is_empty(), "empty action identity");
+        if self.gate == Gate::Worker {
+            self.stage_attempts = self
+                .stage_attempts
+                .checked_add(1)
+                .context("stage attempt counter overflow")?;
+        }
         self.action_id = Some(action_id);
         self.status = Status::Running;
         Ok(())
+    }
+    /// True when the next dispatch would be a Worker attempt beyond the stage's `max_attempts`.
+    pub fn attempt_budget_exhausted(&self, stage: &Stage) -> bool {
+        self.gate == Gate::Worker
+            && stage
+                .max_attempts
+                .is_some_and(|max| self.stage_attempts >= max)
     }
     /// The caller MUST verify Git and output mechanics before applying a complete or pass result.
     /// This pure function does not verify commits, artifacts, persistence or action isolation.
@@ -605,6 +623,7 @@ impl State {
             self.stage = next.to_owned();
             self.gate = Gate::Worker;
             self.review_cycles = 0;
+            self.stage_attempts = 0;
             self.feedback.clear();
             self.clarifications.clear();
             self.unblock_used = false;

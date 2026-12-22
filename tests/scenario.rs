@@ -50,7 +50,7 @@ fn copy_with_scenario(temp: &Path, name: &str, scenario_file: &str) -> PathBuf {
 #[test]
 fn every_example_scenario_passes_and_states_its_limits() {
     let files = all_example_scenarios();
-    assert!(files.len() >= 14);
+    assert!(files.len() >= 11);
     for file in files {
         let out = scenario(file.to_str().unwrap());
         assert!(

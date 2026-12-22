@@ -30,6 +30,7 @@
 | Reviewer pass | Accepts stage and follows declared `on_pass` or the reviewed declared route label |
 | Reported issue dispatches an authored role | A reviewed issue selects a frozen route to the configured repair role; the accepted repair can route back to verification without Rust domain logic |
 | Conditional route invalid or missing | Fail closed; never dispatch an undeclared destination |
+| Stage `max_attempts` exhausted | Count Simon Worker dispatches per stage visit, persist the count, stop before the next dispatch; resume and reset cannot refresh it |
 | Workflow transition budget exhausted | Stop durably before dispatching additional work; reset cannot extend the limit |
 | Routed approval | Persist the reviewed route through restart and reject altered route or review evidence |
 | Reviewer requests changes | Same-stage Worker gets original contract, exact feedback, and candidate lineage |
@@ -58,7 +59,7 @@
 ## Regression and proof of generality
 
 - Existing Orchestrate Build tests and its Work/Review/Unblock checkpoints remain passing.
-- Magic simulation runs **using its real tools and inputs** and one intentionally failing review/recovery case.
+- An externally maintained Magic simulation runs **using its real tools and inputs** and one intentionally failing review/recovery case.
 - A second non-Magic workflow runs through the same crate and CLI with different profiles and contracts, without source code changes.
 - Status and logs report what actually occurred: action ID, stage, role, provider config, candidate and accepted commits, feedback, stop reason, and recovery instructions.
 - Documentation labels any untested provider/sandbox combination, external side effects, and non-implemented feature honestly.

@@ -53,7 +53,7 @@ fn json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 #[test]
-fn structured_expenses_route_to_normalizer_and_back_without_magic_code() {
+fn structured_expenses_route_to_normalizer_and_back_without_domain_code() {
     let original =
         "[{\"id\":\"travel\",\"amount\":\" 12.50 \"},{\"id\":\"books\",\"amount\":\"7.25\"}]";
     let (_temp, repo, run_dir) = fixture(original);
