@@ -4,7 +4,7 @@ Simon Says runs local workflows one stage at a time. A TOML file defines which c
 
 Simon currently supports macOS. This is an early runtime with open v0 acceptance work. [Implementation status](docs/implementation/status.md)
 
-[Optional chat integration](integrations/smaller-talk/guide.md) · [Workspace setup](integrations/smaller-talk/README.md) · [Experiments and limitations](integrations/smaller-talk/evidence.md)
+Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
 
 ## Try it
 
@@ -23,7 +23,7 @@ cargo run --locked -- status /path/to/new-run
 - Pass a report directly between roles. [Report handoff example](examples/report-handoff/README.md)
 - Have three models ask questions, run code, and answer from a CSV file. [CSV example](examples/csv-questions/README.md)
 - Let a declared route dispatch a repair role and return to verification. [Model dispatch example](examples/model-dispatch/README.md)
-- Use your own simulator and deck data with the Magic study template. [Magic example](examples/magic-study/README.md)
+- Coordinate workers on a single task. [Offline fan-out](examples/fanout-offline/README.md) · [Live team brief](examples/team-brief/README.md)
 
 Check a workflow's routes and bounds with `simon-says validate workflow.toml --report`, and test its intended paths with scripted responses using `simon-says scenario scenario.toml` ([scenario tests](docs/implementation/authoring-guide.md#preflight-and-scenario-tests)). Scenarios run no providers, commands or Git.
 
@@ -31,6 +31,6 @@ For the TOML fields, action responses, and checkpoint rules, see the [workflow a
 
 ## Inspect and recover a run
 
-`status` shows the current stage, state, and Git checkpoints in JSON, including while an action is running. `trace RUN_DIR [--json]` adds the actual transitions, per-action evidence and the allowed next steps; `watch RUN_DIR` follows a run read-only; `cancel RUN_DIR --expected-action ID` asks the live controller to stop that action; `answer RUN_DIR --request ID --stdin` answers a role's pending clarification question before `resume` ([clarification](docs/design/clarification.md)). Start there when a run stops. The [recovery guide](docs/design/recovery.md) explains when to resume, approve, reset, or recover an existing result.
+`status` shows the current stage, state, and Git checkpoints in JSON, including while an action is running. `trace RUN_DIR [--json]` adds the actual transitions, per-action evidence and the allowed next steps; `watch RUN_DIR` follows a run read-only; `cancel RUN_DIR --expected-action ID` asks the live controller to stop that action; `answer RUN_DIR --request ID --stdin` answers a role's pending clarification question before `resume` ([clarification](docs/design/clarification.md)). `fanout run` divides one unit among exactly N scoped workers with a coordinator, and `coord` lets group members message each other during work ([agent coordination](docs/design/agent-coordination.md)). Start there when a run stops. The [recovery guide](docs/design/recovery.md) explains when to resume, approve, reset, or recover an existing result.
 
 Simon starts actions with your user permissions. Run workflows and commands you trust. Git checkpoints cover repository contents. Reconcile external effects such as API calls or database writes separately.

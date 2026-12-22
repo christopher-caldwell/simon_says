@@ -309,6 +309,10 @@ fn round_trip(agent: bool) {
         serde_json::from_slice(&fs::read(run.join("worktree/plan.json")).unwrap()).unwrap();
     assert_eq!(plan["answer"], winner);
     assert_eq!(plan["context"], "original question\n");
+    // A linear approval has no serialized route field.
+    let human = fx.cli(&["trace", run.to_str().unwrap()], &[], None);
+    assert!(human.status.success(), "{human:?}");
+    assert!(String::from_utf8_lossy(&human.stdout).contains("pending approval: id="));
     let pending_approval = &s["state"]["pending_approval"];
     ok(&fx.cli(
         &[

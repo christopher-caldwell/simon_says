@@ -107,6 +107,10 @@ pub struct Stage {
     pub approval_required: bool,
     #[serde(default)]
     pub max_review_cycles: u32,
+    /// Optional cap on Simon's Worker dispatches in one visit to this stage. Each dispatch
+    /// is opaque: Simon never counts or limits work inside the invoked role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
 }
 impl Stage {
     pub(crate) fn worker_selects_route(&self) -> bool {
@@ -114,7 +118,7 @@ impl Stage {
             || (self.reviewer.is_empty() && !self.routes.is_empty())
     }
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub schema_version: u32,
@@ -125,6 +129,9 @@ pub struct Snapshot {
     /// Verified link to a parent run's accepted checkpoint; part of the authority digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<Lineage>,
+    /// Frozen `--agent-fixtures` content; part of the authority digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_fixtures: Option<String>,
     pub sha256: String,
 }
 /// Identity of one reused, verified evidence file.
@@ -505,6 +512,12 @@ impl Workflow {
                     );
                 }
             }
+            if let Some(max) = stage.max_attempts {
+                ensure!(
+                    (1..=100).contains(&max),
+                    "stage {name}: max_attempts must be 1..=100"
+                );
+            }
             if stage.reviewer.is_empty() {
                 ensure!(
                     !stage.approval_required,
@@ -676,6 +689,7 @@ fn digest(
     files: &BTreeMap<String, String>,
     run_context: Option<&str>,
     continuation: Option<&Lineage>,
+    agent_fixtures: Option<&str>,
 ) -> String {
     let mut hash = Sha256::new();
     for (name, content) in
@@ -697,6 +711,11 @@ fn digest(
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(&bytes);
     }
+    if let Some(fixtures) = agent_fixtures {
+        hash.update(b"\xffsimon-agent-fixtures-v1\0");
+        hash.update((fixtures.len() as u64).to_be_bytes());
+        hash.update(fixtures.as_bytes());
+    }
     format!("{:x}", hash.finalize())
 }
 impl Snapshot {
@@ -715,13 +734,14 @@ impl Snapshot {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
         )?;
-        let sha256 = digest(&template, &files, None, None);
+        let sha256 = digest(&template, &files, None, None, None);
         Ok(Self {
             schema_version: 1,
             template,
             files,
             run_context: None,
             continuation: None,
+            agent_fixtures: None,
             sha256,
         })
     }
@@ -767,6 +787,43 @@ impl Snapshot {
             &self.files,
             self.run_context.as_deref(),
             self.continuation.as_ref(),
+            self.agent_fixtures.as_deref(),
+        );
+        Ok(self)
+    }
+    /// Freeze a deterministic agent-fixture file (UTF-8, regular, at most 256 KiB).
+    pub fn with_agent_fixtures(mut self, path: &Path) -> Result<Self> {
+        use std::io::Read;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(path)
+            .with_context(|| format!("open agent fixtures {}", path.display()))?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "agent fixtures must be a regular file"
+        );
+        let mut text = String::new();
+        file.take(fixtures::MAX_FIXTURE_BYTES + 1)
+            .read_to_string(&mut text)
+            .context("read UTF-8 agent fixtures")?;
+        ensure!(
+            text.len() as u64 <= fixtures::MAX_FIXTURE_BYTES,
+            "agent fixtures exceed 256 KiB"
+        );
+        let workflow: Workflow = toml::from_str(&self.template)?;
+        fixtures::parse(&text, &workflow)?;
+        self.agent_fixtures = Some(text);
+        self.sha256 = digest(
+            &self.template,
+            &self.files,
+            self.run_context.as_deref(),
+            self.continuation.as_ref(),
+            self.agent_fixtures.as_deref(),
         );
         Ok(self)
     }
@@ -779,6 +836,7 @@ impl Snapshot {
             &self.files,
             self.run_context.as_deref(),
             self.continuation.as_ref(),
+            self.agent_fixtures.as_deref(),
         );
         self
     }
@@ -790,7 +848,8 @@ impl Snapshot {
                     &self.template,
                     &self.files,
                     self.run_context.as_deref(),
-                    self.continuation.as_ref()
+                    self.continuation.as_ref(),
+                    self.agent_fixtures.as_deref()
                 ),
             "snapshot integrity mismatch"
         );
@@ -826,6 +885,8 @@ pub mod store;
 
 pub mod artifact;
 
+pub mod fixtures;
+
 pub mod provider;
 
 pub mod git;
@@ -838,3 +899,5 @@ pub mod controller;
 pub mod trace;
 
 pub mod cleanup;
+pub mod coordination;
+pub mod fanout;

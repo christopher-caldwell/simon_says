@@ -32,7 +32,7 @@ Limits: macOS, same user. Confirmation covers only the action's process group. D
 | --- | --- |
 | `ready` | Run `simon-says resume RUN_DIR` to continue from the recorded checkpoint. |
 | `preparing` or `running` after an interruption or failure | Inspect the action and reconcile its effects before choosing reset or adoption. Simon refuses to replay uncertain work on `resume`. |
-| `stopped` | Read the stop reason. Reset can requeue some stops, such as an exhausted review cycle. The workflow transition limit still applies after reset. |
+| `stopped` | Read the stop reason. Reset can requeue some stops, such as an exhausted review cycle. The workflow transition limit and a stage `max_attempts` budget still apply after reset: both stop reasons are final for the run. |
 | `initializing` | Use `recover-init` to reconcile the recorded checkout reservation. See the instructions below if checkout creation may have started. |
 | `awaiting_approval` | Inspect the candidate and use `approve` with the exact pending approval ID, accepted commit, and snapshot digest. |
 | `approval_checking` after an interruption | Reconcile the interrupted check. Reset returns the run to `awaiting_approval` so you can approve again. |

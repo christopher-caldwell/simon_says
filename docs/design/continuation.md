@@ -73,15 +73,12 @@ Creation uses the existing initialization records. The successor is first saved 
 - No arbitrary stage graph mapping, partial stage completion, history replay, context changes or multi-checkpoint merge. Reused evidence must be JSON and at most 1 MiB, and the schema must match the parent's exactly.
 - `awaiting_approval` parents are refused rather than carried over.
 
-## Procedure: Magic study (illustrative; not a recorded run)
+## Example of restarting a collection stage
 
-This shows how an operator would apply the feature to a study like the interrupted `magic-optimization-openai-run-v2`. It is a procedure. It has not been run against that study, and no successful rerun is implied. See [observed autonomy gaps](../implementation/autonomy-gaps.md).
+Suppose preparation wrote a structured plan and the next stage failed after submitting some jobs. A continuation can reuse the accepted plan. Reconcile any jobs submitted by the failed action before starting the successor.
 
-In that study the collection script failed after preparing assignments, and the prepared runs were created *inside the failed action*, so they were never accepted. A continuation can reuse only work accepted before the stop, such as an accepted preparation stage that wrote a structured plan. Prepared trials produced by the failed action are external effects: reconcile them (for example by checking the native database) and decide what the revised collection stage should do, rather than assuming they were reused.
-
-1. Confirm the parent has stopped, no process holds its lock, and its action processes have exited. If it is `running` or `preparing`, reset it only after reconciling effects.
-2. Inspect its `status`: note `accepted_commit`, `stage` and the stage that produced the checkpoint. Reconcile any external effects of actions after that checkpoint.
-3. Author the revised workflow (a corrected collection path with the intended supervisor, fixer and retry handoffs) and add a `[continuation]` contract whose `source_stage` is the accepted preparation stage, whose `schema` equals that stage's output schema and whose `target_stage` is the new collection stage. Run `simon-says validate --report` and a scenario test.
-4. Run `continue preview` and read the reused evidence, the actions that will run again and the parent actions it does not reconcile.
-5. Run `continue create` with the previewed values and the explicit reason, then `status`, `trace` and `resume`.
-6. The new run needs its own approvals and produces its own results. Compare conclusions only to evidence it produced; the interrupted study still has no recorded conclusion.
+1. Confirm the parent has stopped, its lock is free and its action processes have exited.
+2. Inspect `status` to identify the accepted commit and the stage that produced it.
+3. Set the continuation source to the preparation stage and the target to the corrected collection stage. Match the source schema exactly. Validate the template and test the intended route.
+4. Check the reused evidence and remaining actions with `continue preview`, then use `continue create` with those values and a reason.
+5. Inspect the successor with `status` and `trace`, then `resume`. It needs its own approvals.

@@ -1,0 +1,25 @@
+schema_version = 1
+name = "agent-fixtures-example"
+start = "draft"
+
+# Both roles are native agents. A normal run launches Codex and Claude; a run started
+# with --agent-fixtures serves their responses from fixtures.json instead.
+[roles.writer]
+kind = "agent"
+adapter = "codex"
+profile = "writer.md"
+
+[roles.checker]
+kind = "agent"
+adapter = "claude"
+profile = "checker.md"
+
+[stages.draft]
+worker = "writer"
+reviewer = "checker"
+instructions = "instructions.md"
+outputs = ["result.json"]
+output_schema = "result.schema.json"
+on_pass = "complete"
+max_review_cycles = 3
+max_attempts = 2

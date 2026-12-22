@@ -39,11 +39,25 @@ enum Command {
         /// Freeze this UTF-8 file as the original task context for every role.
         #[arg(long)]
         context: Option<PathBuf>,
+        /// Freeze scripted responses and serve every native agent role from them instead of a
+        /// live provider. Ordinary command roles still run for real. See the authoring guide.
+        #[arg(long)]
+        agent_fixtures: Option<PathBuf>,
     },
     /// Preview, then affirm, a new linked run from a parent's verified accepted checkpoint.
     Continue {
         #[command(subcommand)]
         action: ContinueCommand,
+    },
+    /// Agent-to-agent helper for members of a fan-out group. Identity comes from the environment.
+    Coord {
+        #[command(subcommand)]
+        action: CoordCommand,
+    },
+    /// Coordinator-led fan-out of one unit across exactly N scoped workers.
+    Fanout {
+        #[command(subcommand)]
+        action: FanoutCommand,
     },
     /// Show durable state and the last safe checkpoint.
     Status { run_dir: PathBuf },
@@ -156,6 +170,72 @@ enum Command {
         reconcile_check: bool,
     },
 }
+#[derive(Subcommand)]
+enum CoordCommand {
+    /// Create a channel for an existing parallel command without launching workers.
+    Init {
+        #[arg(long)]
+        roster: PathBuf,
+        #[arg(long)]
+        coordinator_only: bool,
+    },
+    /// Show this member's assignment, every boundary and who it may contact.
+    Roster,
+    /// Record a note or question for another member. Body on stdin.
+    Send {
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "note")]
+        kind: String,
+        /// Retry-safe exchange id; identical content returns the prior record.
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Send a question and wait for its reply. Body on stdin.
+    Ask {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+    },
+    /// Answer a question addressed to you (or escalated, for the coordinator). Body on stdin.
+    Reply {
+        #[arg(long)]
+        to_exchange: String,
+        #[arg(long, default_value = "answer")]
+        kind: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Return new messages for you and mark them delivered.
+    Read {
+        /// Show the whole history, including stale replies, without marking anything.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Wait for new messages, or for the reply to one question; timing out returns control.
+    Wait {
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
+    /// Read-only evidence for a group directory: every exchange with its disposition.
+    Inspect {
+        #[arg(long)]
+        group_dir: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum FanoutCommand {
+    /// Command-role entry point: plan, run workers, answer questions, collect. Reads SIMON_PACKET.
+    Run {
+        #[arg(long)]
+        config: PathBuf,
+    },
+}
 #[derive(Args)]
 struct ContinueArgs {
     /// Parent run directory; it is never modified.
@@ -239,8 +319,15 @@ fn main() -> Result<()> {
             project,
             run_dir,
             context,
+            agent_fixtures,
         } => {
-            controller::initialize_with_context(&template, &project, &run_dir, context.as_deref())?;
+            controller::initialize_with_options(
+                &template,
+                &project,
+                &run_dir,
+                context.as_deref(),
+                agent_fixtures.as_deref(),
+            )?;
             print_result(controller::execute(&run_dir)?)?;
         }
         Command::Continue { action } => match action {
@@ -273,6 +360,21 @@ fn main() -> Result<()> {
                 )?;
                 println!("{}", serde_json::to_string_pretty(&record)?);
                 eprintln!("continuation created and ready; nothing has run. Inspect with status, then `resume`");
+            }
+        },
+        Command::Coord { action } => coord(action)?,
+        Command::Fanout { action } => match action {
+            FanoutCommand::Run { config } => {
+                let packet: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
+                    std::env::var("SIMON_PACKET").context("SIMON_PACKET is not set")?,
+                )?)?;
+                let id = packet["action_id"].clone();
+                let out = simon_says::fanout::run(&config)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"action_id": id, "outcome": if out.ok {"complete"} else {"blocked"},
+                        "report": out.report, "candidate_commit": out.candidate})
+                );
             }
         },
         Command::Status { run_dir } => {
@@ -427,4 +529,85 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn coord(action: CoordCommand) -> Result<()> {
+    use simon_says::coordination::{read_body, Channel, Identity, Kind};
+    let print = |v: serde_json::Value| -> Result<()> {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        Ok(())
+    };
+    if let CoordCommand::Init {
+        roster,
+        coordinator_only,
+    } = &action
+    {
+        let dir = simon_says::coordination::Group::for_action(roster, !coordinator_only)?;
+        return print(serde_json::json!({"group_dir": dir}));
+    }
+    if let CoordCommand::Inspect { group_dir } = &action {
+        return print(Channel::open(group_dir)?.inspect()?);
+    }
+    let me = Identity::from_env()?;
+    let ch = Channel::open(&me.dir)?;
+    let (id, a) = (me.member.as_str(), me.attempt.as_str());
+    match action {
+        CoordCommand::Roster => print(ch.roster(id)?),
+        CoordCommand::Send { to, kind, id: xid } => {
+            let kind = match kind.as_str() {
+                "note" => Kind::Note,
+                "question" => Kind::Question,
+                _ => bail!("kind is note or question"),
+            };
+            let e = ch.send(id, a, &to, kind, xid.as_deref(), &read_body(None)?)?;
+            print(
+                serde_json::json!({"status": "recorded", "id": e.id, "seq": e.seq,
+                "note": "recorded durably; recipients see it only when they read or wait"}),
+            )
+        }
+        CoordCommand::Ask {
+            to,
+            id: xid,
+            seconds,
+        } => {
+            let e = ch.send(
+                id,
+                a,
+                &to,
+                Kind::Question,
+                xid.as_deref(),
+                &read_body(None)?,
+            )?;
+            let got = ch.wait(id, a, seconds, Some(&e.id))?;
+            match got.first() {
+                Some(r) => print(
+                    serde_json::json!({"status": r.kind, "id": e.id, "from": r.from,
+                    "on_behalf_of": r.on_behalf_of, "body": r.body}),
+                ),
+                None => print(serde_json::json!({"status": "timeout", "id": e.id,
+                    "note": "no reply yet; continue, or `coord wait --reply-to ID` later. A late reply stays addressed to this attempt."})),
+            }
+        }
+        CoordCommand::Reply {
+            to_exchange,
+            kind,
+            id: xid,
+        } => {
+            let kind = match kind.as_str() {
+                "answer" => Kind::Answer,
+                "unresolved" => Kind::Unresolved,
+                _ => bail!("kind is answer or unresolved"),
+            };
+            let e = ch.reply(id, a, &to_exchange, kind, xid.as_deref(), &read_body(None)?)?;
+            print(serde_json::json!({"status": "recorded", "id": e.id, "stale": e.stale}))
+        }
+        CoordCommand::Read { all } => print(serde_json::json!({"messages": ch.read(id, a, all)?})),
+        CoordCommand::Wait { seconds, reply_to } => {
+            let m = ch.wait(id, a, seconds, reply_to.as_deref())?;
+            print(
+                serde_json::json!({"status": if m.is_empty() {"timeout"} else {"messages"}, "messages": m}),
+            )
+        }
+        CoordCommand::Init { .. } | CoordCommand::Inspect { .. } => unreachable!(),
+    }
 }

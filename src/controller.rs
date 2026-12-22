@@ -20,9 +20,23 @@ pub fn initialize_with_context(
     run_dir: &Path,
     context: Option<&Path>,
 ) -> Result<()> {
+    initialize_with_options(template, project, run_dir, context, None)
+}
+/// As `initialize_with_context`, optionally freezing deterministic agent fixtures that
+/// replace every native agent role for the whole run.
+pub fn initialize_with_options(
+    template: &Path,
+    project: &Path,
+    run_dir: &Path,
+    context: Option<&Path>,
+    agent_fixtures: Option<&Path>,
+) -> Result<()> {
     let mut snapshot = Snapshot::create(template)?;
     if let Some(path) = context {
         snapshot = snapshot.with_context(path)?;
+    }
+    if let Some(path) = agent_fixtures {
+        snapshot = snapshot.with_agent_fixtures(path)?;
     }
     let workflow: Workflow = toml::from_str(&snapshot.template)?;
     ensure!(
@@ -464,6 +478,8 @@ pub fn resume(run_dir: &Path, after_answer: Option<&str>) -> Result<RunRecord> {
     }
     result
 }
+/// Stop reason when a stage's Worker dispatch budget is spent. Reset never refunds it.
+pub(crate) const ATTEMPT_BUDGET_REASON: &str = "stage attempt budget exhausted";
 fn execute_locked(store: &RunStore) -> Result<RunRecord> {
     let (mut record, snapshot) = store.load()?;
     RunStore::check_resumable(&record)?;
@@ -499,6 +515,26 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             Gate::Unblocker => &stage.unblocker,
         };
         let role = workflow.roles.get(role_name).context("role not found")?;
+        if record.state.attempt_budget_exhausted(stage) {
+            record.state.status = Status::Stopped;
+            record.state.stop_reason = Some(ATTEMPT_BUDGET_REASON.into());
+            store.save(&record)?;
+            store.append_event(
+                "attempt_budget_exhausted",
+                json!({"stage": record.state.stage, "attempts": record.state.stage_attempts, "max_attempts": stage.max_attempts}),
+            );
+            continue;
+        }
+        // With frozen fixtures a native agent role is never launched: a missing, exhausted or
+        // mismatched response stops here, before any action is prepared.
+        let fixture = crate::fixtures::select(
+            &snapshot,
+            &workflow,
+            &record.state.stage,
+            gate,
+            role_name,
+            &store.root().join("actions"),
+        )?;
         let action_id = loop {
             let id = format!("action-{}", record.next_action);
             if !store.root().join("actions").join(&id).exists()
@@ -596,6 +632,19 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
         )?;
         plan.scratch = Some(scratch);
         plan.env = scratch_env;
+        if let Some(call) = fixture {
+            plan.adapter = "fixture".into();
+            plan.program = "fixture".into();
+            plan.argv.clear();
+            plan.stdin_prompt = None;
+            plan.session_in = None;
+            plan.fixture = Some(call);
+        } else if role.kind == "agent" {
+            ensure!(
+                snapshot.agent_fixtures.is_none(),
+                "agent fixtures are frozen; refusing to launch a live agent"
+            );
+        }
         let dir = store.begin(&mut record, &packet, &plan)?;
         let watch = provider::CancelWatch {
             path: dir.join(provider::CANCEL_REQUEST),
@@ -667,8 +716,10 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
                 && response.route.is_none()
         });
         let malformed_json = serde_json::from_str::<serde_json::Value>(original).is_err();
-        let needs_correction =
-            role.kind == "agent" && gate == Gate::Worker && (malformed_json || missing_route);
+        let needs_correction = role.kind == "agent"
+            && snapshot.agent_fixtures.is_none()
+            && gate == Gate::Worker
+            && (malformed_json || missing_route);
         let mut response: Response = if needs_correction {
             // One formatting-only invocation, recorded under the original action.
             // It is never used for failed providers, invalid routes or replay.
@@ -1094,9 +1145,10 @@ pub fn reset(run_dir: &Path, acknowledge_external_effects: bool) -> Result<()> {
             Some(
                 "workflow stage transition limit reached"
                     | "workflow stage transition counter overflow"
+                    | ATTEMPT_BUDGET_REASON
             )
         ),
-        "workflow transition budget is exhausted; reset cannot authorize additional actions"
+        "workflow transition or stage attempt budget is exhausted; reset cannot authorize additional actions"
     );
     let worktree: Worktree = serde_json::from_value(record.worktree.clone())?;
     ensure!(

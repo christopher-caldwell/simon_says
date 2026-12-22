@@ -1,0 +1,15 @@
+schema_version = 1
+name = "brief-luna"
+start = "write"
+[roles.analyst]
+kind = "agent"
+adapter = "codex"
+model = "gpt-6-luna"
+effort = "low"
+profile = "worker.md"
+args = ["--ephemeral", "--ignore-user-config", "--sandbox", "workspace-write", "--add-dir", "../../../mailbox"]
+timeout_seconds = 300
+[stages.write]
+worker = "analyst"
+instructions = "instructions.md"
+on_pass = "complete"

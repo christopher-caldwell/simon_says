@@ -1,0 +1,15 @@
+schema_version = 1
+name = "brief-haiku"
+start = "write"
+[roles.analyst]
+kind = "agent"
+adapter = "claude"
+model = "haiku"
+effort = "low"
+profile = "worker.md"
+args = ["--no-session-persistence", "--strict-mcp-config", "--permission-mode", "dontAsk", "--tools", "Bash,Read,Write", "--allowedTools", "Read", "Write", "Bash(simon-says coord *)", "Bash(printf *)"]
+timeout_seconds = 300
+[stages.write]
+worker = "analyst"
+instructions = "instructions.md"
+on_pass = "complete"
