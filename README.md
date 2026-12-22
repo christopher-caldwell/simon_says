@@ -20,14 +20,18 @@ cargo run --locked -- status /path/to/new-run
 
 ## Write a workflow
 
+Start with the [workflow authoring guide](docs/implementation/authoring-guide.md). It includes a complete offline example, a table of patterns and the checks to run before handing back a workflow.
+
+To ask an agent to build one, give it access to this repository and replace the brackets in this request.
+
+> Read Simon's `docs/implementation/authoring-guide.md`. Build a reusable workflow in [folder] that takes [inputs] and produces [deliverable]. Success means [observable checks]. Keep [constraints] intact. Inspect existing tools and workflows first. Put changing questions and data in run inputs. Test the actual files offline, including a failure path. Return the files, evidence, limitations and exact command for a fresh run. Leave live execution to me.
+
 - Pass a report directly between roles. [Report handoff example](examples/report-handoff/README.md)
 - Have three models ask questions, run code, and answer from a CSV file. [CSV example](examples/csv-questions/README.md)
 - Let a declared route dispatch a repair role and return to verification. [Model dispatch example](examples/model-dispatch/README.md)
 - Coordinate workers on a single task. [Offline fan-out](examples/fanout-offline/README.md) · [Live team brief](examples/team-brief/README.md)
 
 Check a workflow's routes and bounds with `simon-says validate workflow.toml --report`, and test its intended paths with scripted responses using `simon-says scenario scenario.toml` ([scenario tests](docs/implementation/authoring-guide.md#preflight-and-scenario-tests)). Scenarios run no providers, commands or Git.
-
-For the TOML fields, action responses, and checkpoint rules, see the [workflow authoring guide](docs/implementation/authoring-guide.md).
 
 ## Inspect and recover a run
 
