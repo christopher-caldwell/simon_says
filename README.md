@@ -38,6 +38,26 @@ shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256 &&
 
 Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
 
+## Agent guidance
+
+The development build includes a Markdown guide and one optional skill. These commands are not in the published 0.1.0 binary yet.
+
+```sh
+simon-says guide
+```
+
+The [index](docs/guide.md) lists commands by task. For example, `simon-says guide authoring` lists the authoring topics and `simon-says guide authoring gates` shows a working command gate. The guide runs offline without a project or a Simon source checkout.
+
+To make the guide discoverable in both Codex and Claude Code, run
+
+```sh
+simon-says skills install both
+```
+
+Use `codex` or `claude` instead of `both` to choose one. The same [skill](skills/simon-says/SKILL.md) goes into `~/.agents/skills/simon-says/` for Codex and `~/.claude/skills/simon-says/` for Claude Code. It points to the guide in the `simon-says` executable on the agent’s PATH. Updating that executable updates the instructions.
+
+Use `simon-says skills uninstall both` to remove the skill. Installation and removal leave modified skill files alone.
+
 ## Try it
 
 Install any commands or provider CLIs your workflow uses. [Run the offline data report](docs/getting-started.md#run-the-data-report) with Git, Python 3 and the example files. It needs no model account.
@@ -56,9 +76,9 @@ simon-says status /path/to/new-run
 
 Start with the [workflow authoring guide](docs/implementation/authoring-guide.md). It includes a complete offline example, a table of patterns and the checks to run before handing back a workflow.
 
-To ask an agent to build one, give it access to this repository and replace the brackets in this request.
+To ask an agent to build one, replace the brackets in this request. With 0.1.0, provide the authoring guide directly.
 
-> Read Simon's `docs/implementation/authoring-guide.md`. Build a reusable workflow in [folder] that takes [inputs] and produces [deliverable]. Success means [observable checks]. Keep [constraints] intact. Inspect existing tools and workflows first. Put changing questions and data in run inputs. Test the actual files offline, including a failure path. Return the files, evidence, limitations and exact command for a fresh run. Leave live execution to me.
+> Run `simon-says guide authoring` or use the supplied authoring guide. Build a reusable workflow in [folder] that takes [inputs] and produces [deliverable]. Success means [observable checks]. Keep [constraints] intact. Inspect existing tools and workflows first. Put changing questions and data in run inputs. Test the actual files offline, including a failure path. Return the files, evidence, limitations and exact command for a fresh run. Leave live execution to me.
 
 - Pass a report directly between roles. [Report handoff example](examples/report-handoff/README.md)
 - Have three models ask questions, run code, and answer from a CSV file. [CSV example](examples/csv-questions/README.md)

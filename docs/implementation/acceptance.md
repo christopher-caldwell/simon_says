@@ -2,6 +2,11 @@
 
 **Scope:** Simon CLI and its bundled examples. Automated tests should provide explicit source/log evidence rather than broad “verified” claims.
 
+## Embedded guidance
+
+- From outside a checkout, follow every listed guide command using only the binary. Unknown paths identify the index to consult.
+- Install the same `simon-says` skill for either or both supported clients. Repeat installation and removal without overwriting custom instructions or removing unrelated files.
+
 ## Template and authority
 
 | Case | Required result |
