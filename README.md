@@ -6,13 +6,13 @@ Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. 
 
 ## Install
 
-Simon needs Git. If you have Rust and Cargo, install the tagged release from any directory with one command.
+Simon requires Git. With Rust and Cargo installed, run this command from any directory to install the latest release from [crates.io](https://crates.io/crates/simon-says).
 
 ```sh
-cargo install --locked --git https://github.com/christopher-caldwell/simon_says.git --tag v0.1.0 simon-says
+cargo install simon-says
 ```
 
-Run `simon-says --version` to check for `simon-says 0.1.0`. If you see an older version, `command -v simon-says` shows which copy your shell uses. Cargo normally installs to `~/.cargo/bin`. Make sure that directory is on your PATH ahead of any older copy.
+Run `simon-says --version` to verify the installation. If you see an older version, `command -v simon-says` shows which copy your shell uses. Cargo normally installs to `~/.cargo/bin`. Make sure that directory is on your PATH ahead of any older copy.
 
 ### Install without Rust
 
@@ -38,20 +38,18 @@ shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256 &&
 
 Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
 
-Install any commands or provider CLIs your workflow uses. The examples below use a source checkout.
-
-Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
-
 ## Try it
 
-Run the included data report with Rust, Git, and Python 3. It needs no model account or separate project. [Getting started](docs/getting-started.md#run-the-data-report)
+Install any commands or provider CLIs your workflow uses. [Run the offline data report](docs/getting-started.md#run-the-data-report) with Git, Python 3 and the example files. It needs no model account.
+
+Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
 
 For your own workflow, start with a clean Git checkout. Use a new run directory outside both the checkout and its Git common directory. The run directory's parent must already exist.
 
 ```sh
-cargo run --locked -- validate /path/to/workflow.toml
-cargo run --locked -- run /path/to/workflow.toml --project /path/to/project --run-dir /path/to/new-run
-cargo run --locked -- status /path/to/new-run
+simon-says validate /path/to/workflow.toml
+simon-says run /path/to/workflow.toml --project /path/to/project --run-dir /path/to/new-run
+simon-says status /path/to/new-run
 ```
 
 ## Write a workflow

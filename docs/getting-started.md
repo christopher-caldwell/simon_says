@@ -1,8 +1,20 @@
 # Getting started with Simon Says
 
+## Install Simon
+
+On Linux or macOS, install Git. With Rust and Cargo installed, run this command from any directory to install Simon from [crates.io](https://crates.io/crates/simon-says).
+
+```sh
+cargo install simon-says
+```
+
+You can also [install a prebuilt binary](../README.md#install-without-rust). Run `simon-says --version` to confirm your shell can find Simon. If you already have a workflow, skip to [Run your own workflow](#run-your-own-workflow).
+
 ## Run the data report
 
-On Linux or macOS, install Rust with Cargo, Git, and Python 3. From the root of the Simon Says checkout, run the block below. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
+This offline example needs Python 3 and the files in [examples/data-report](../examples/data-report/). Cargo installs the CLI separately from the examples. If you don’t have a checkout, [download the v0.1.0 source archive](https://github.com/christopher-caldwell/simon_says/archive/refs/tags/v0.1.0.zip) and extract it.
+
+Run this block from the directory containing `examples/`. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
 
 ```sh
 (
@@ -20,9 +32,9 @@ On Linux or macOS, install Rust with Cargo, Git, and Python 3. From the root of 
   git -C "$project" add .
   git -C "$project" -c commit.gpgsign=false commit -qm "Add sample data workflow"
 
-  cargo run --locked -- validate "$project/workflow.toml"
-  cargo run --locked -- run "$project/workflow.toml" --project "$project" --run-dir "$run_dir"
-  cargo run --locked -- status "$run_dir"
+  simon-says validate "$project/workflow.toml"
+  simon-says run "$project/workflow.toml" --project "$project" --run-dir "$run_dir"
+  simon-says status "$run_dir"
   cat "$run_dir/worktree/summary.json"
   printf 'Demo files: %s\n' "$demo_dir"
 )
@@ -40,7 +52,7 @@ When a stage has named `routes`, the role selecting the route returns a declared
 
 ## Run your own workflow
 
-Use `cargo run --locked --` from this checkout, or install the CLI with `cargo install --locked --path .` and use `simon-says` from any directory. If a role uses a model, install and authenticate the provider CLI configured for that role. Commit the files the roles will read to a clean Git project.
+Run `simon-says` from any directory. If a role uses a model, install and authenticate the provider CLI configured for that role. Commit the files the roles will read to a clean Git project.
 
 ```sh
 simon-says validate /path/to/workflow.toml
