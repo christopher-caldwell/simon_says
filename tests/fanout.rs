@@ -209,7 +209,23 @@ fn peers_disabled_routes_the_same_question_to_the_coordinator() {
 fn launches_exactly_the_requested_number_of_workers() {
     for n in [1u32, 2, 4] {
         let e = setup("normal", n, true);
-        assert!(e.start().status.success(), "n={n}");
+        // At first dispatch every child must already have a registered checkout.
+        let worker = e.project.join("child_worker.py");
+        let script = fs::read_to_string(&worker).unwrap().replace(
+            "log(\"dispatch\")",
+            r#"root = pathlib.Path(os.environ["SIMON_COORD_DIR"]) / "children"
+for child in range(1, json.loads(pathlib.Path("fanout-input.json").read_text())["workers"] + 1):
+    state = json.loads((root / f"w{child}" / "state.json").read_text())
+    assert state["state"]["status"] != "initializing"
+    assert pathlib.Path(state["worktree"]["path"]).is_dir()
+log("dispatch")"#,
+        );
+        fs::write(worker, script).unwrap();
+        git(
+            &e.project,
+            &["commit", "-qam", "assert child startup order"],
+        );
+        assert!(e.start().status.success(), "n={n}: {}", e.stop_reason());
         assert_eq!(e.children(), n as usize);
         assert_eq!(e.log().matches("dispatch").count(), n as usize);
         assert_eq!(e.ledger()["workers"], n);

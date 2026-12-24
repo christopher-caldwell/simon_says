@@ -398,8 +398,8 @@ fn check_parent(cwd: &Path, base: &str) -> Result<()> {
 }
 
 enum Launch {
-    Args(Vec<PathBuf>),
-    Legacy(Box<crate::Snapshot>, PathBuf),
+    Resume,
+    Create(Box<crate::Snapshot>),
 }
 
 pub fn run(config_path: &Path) -> Result<Outcome> {
@@ -516,7 +516,7 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
             child.template.as_bytes() == crate::artifact::tracked_blob(&cwd, &base, path)?,
             "child workflow differs from checkpoint"
         );
-        templates.insert(path, (template, child));
+        templates.insert(path, child);
         reserved.push(path.clone());
     }
     let result_scope = scope(&cfg.result_path)?;
@@ -658,7 +658,7 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
             .worker_workflows
             .get(&m.id)
             .unwrap_or(&cfg.child_workflow);
-        let (child_template, child_snapshot) = &templates[selected];
+        let child_snapshot = &templates[selected];
         let expected = child_snapshot.clone().with_context(&ctx)?;
         ensure!(
             expected.run_context.as_ref() == Some(&expected_context),
@@ -671,23 +671,11 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
             match status {
                 Status::Complete | Status::Stopped => None,
                 _ if RunStore::lock_is_held(&dir)? => None,
-                Status::Ready => Some(Launch::Args(vec!["resume".into(), dir.clone()])),
+                Status::Ready => Some(Launch::Resume),
                 s => return blocked(format!("child {} is {s:?} with no live controller. Inspect {} and recover it explicitly; nothing was relaunched", m.id, dir.display())),
             }
-        } else if snapshot.contract != Some(crate::CONTRACT) {
-            // `run` would apply the current contract, so initialize the frozen child here.
-            Some(Launch::Legacy(Box::new(expected.clone()), dir.clone()))
         } else {
-            Some(Launch::Args(vec![
-                "run".into(),
-                child_template.clone(),
-                "--project".into(),
-                ".".into(),
-                "--run-dir".into(),
-                dir.clone(),
-                "--context".into(),
-                ctx,
-            ]))
+            Some(Launch::Create(Box::new(expected.clone())))
         };
         launches.push(launch);
         kids.push(Running {
@@ -699,31 +687,24 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         });
     }
 
-    // Finish validating every existing child before dispatching any missing ones.
+    // All children register worktrees in the same Git repository. Initialize them
+    // serially from the checked snapshots before any Worker starts its own Git work.
+    for (kid, launch) in kids.iter().zip(&launches) {
+        if coordinator.cancel.requested() {
+            break;
+        }
+        if let Some(Launch::Create(frozen)) = launch {
+            crate::controller::initialize_snapshot(frozen, &cwd, &kid.dir)
+                .with_context(|| format!("initialize child {}", kid.member))?;
+            verified_child(&kid.dir, &kid.member, &kid.expected_digest, &cwd, &base)?;
+        }
+    }
     for (kid, launch) in kids.iter_mut().zip(launches) {
         if coordinator.cancel.requested() {
             break;
         }
-        let args = match launch {
-            Some(Launch::Args(args)) => Some(args),
-            Some(Launch::Legacy(frozen, dir)) => {
-                match crate::controller::initialize_snapshot(&frozen, &cwd, &dir) {
-                    Ok(()) => Some(vec!["resume".into(), dir]),
-                    // Collection reports this child; siblings keep running under supervision.
-                    Err(error) => {
-                        kid.exit = Some(format!("initialization failed: {error:#}"));
-                        fs::write(
-                            gdir.join("logs").join(format!("{}.log", kid.member)),
-                            format!("{error:#}\n"),
-                        )?;
-                        None
-                    }
-                }
-            }
-            None => None,
-        };
-        if let Some(args) = args {
-            kid.proc = Some(spawn(&exe, &cwd, &gdir, &kid.member, &args)?);
+        if launch.is_some() {
+            kid.proc = Some(spawn(&exe, &cwd, &gdir, &kid.member, &kid.dir)?);
         }
     }
 
@@ -920,13 +901,14 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
     })
 }
 
-fn spawn(exe: &Path, cwd: &Path, gdir: &Path, member: &str, args: &[PathBuf]) -> Result<Child> {
+fn spawn(exe: &Path, cwd: &Path, gdir: &Path, member: &str, dir: &Path) -> Result<Child> {
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(gdir.join("logs").join(format!("{member}.log")))?;
     Command::new(exe)
-        .args(args)
+        .arg("resume")
+        .arg(dir)
         .current_dir(cwd)
         .env(ENV_DIR, gdir)
         .env(ENV_MEMBER, member)
