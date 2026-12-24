@@ -2,7 +2,7 @@
 
 Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
-Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.1.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
+Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.2.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
 
 ## Install
 
@@ -16,31 +16,31 @@ Run `simon-says --version` to verify the installation. If you see an older versi
 
 ### Install without Rust
 
-Download the archive for your machine and its matching `.sha256` file from [the v0.1.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.1.0). In the download directory, run the block for your platform.
+Download the archive for your machine and its matching `.sha256` file from [the v0.2.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.2.0). In the download directory, run the block for your platform.
 
 **Linux x86-64 (GNU)**
 
 ```sh
-sha256sum -c simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
-  tar -xzf simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz &&
+sha256sum -c simon-says-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.2.0-x86_64-unknown-linux-gnu.tar.gz &&
   mkdir -p "$HOME/.local/bin" &&
-  cp -i simon-says-v0.1.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
+  cp -i simon-says-v0.2.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
 ```
 
 **macOS on Apple Silicon** (without Apple notarization)
 
 ```sh
-shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256 &&
-  tar -xzf simon-says-v0.1.0-aarch64-apple-darwin.tar.gz &&
+shasum -a 256 -c simon-says-v0.2.0-aarch64-apple-darwin.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.2.0-aarch64-apple-darwin.tar.gz &&
   mkdir -p "$HOME/.local/bin" &&
-  cp -i simon-says-v0.1.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
+  cp -i simon-says-v0.2.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
 ```
 
 Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
 
 ## Agent guidance
 
-The development build includes a Markdown guide and one optional skill. These commands are not in the published 0.1.0 binary yet.
+Simon includes an offline Markdown guide and one optional skill for Codex and Claude Code.
 
 ```sh
 simon-says guide
@@ -76,7 +76,7 @@ simon-says status /path/to/new-run
 
 Start with the [workflow authoring guide](docs/implementation/authoring-guide.md). It includes a complete offline example, a table of patterns and the checks to run before handing back a workflow.
 
-To ask an agent to build one, replace the brackets in this request. With 0.1.0, provide the authoring guide directly.
+To ask an agent to build one, replace the brackets in this request.
 
 > Run `simon-says guide authoring` or use the supplied authoring guide. Build a reusable workflow in [folder] that takes [inputs] and produces [deliverable]. Success means [observable checks]. Keep [constraints] intact. Inspect existing tools and workflows first. Put changing questions and data in run inputs. Test the actual files offline, including a failure path. Return the files, evidence, limitations and exact command for a fresh run. Leave live execution to me.
 
