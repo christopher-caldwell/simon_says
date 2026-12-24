@@ -1,5 +1,5 @@
 //! Freeform completion, command gates, ignored caches and preserved unfinished work.
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::{
     fs,

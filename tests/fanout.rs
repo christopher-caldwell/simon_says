@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! Coordinator-led fan-out and agent communication through the real CLI, offline.
 //! Deterministic scripts stand in for models; see examples/fanout-offline.
 use serde_json::{json, Value};

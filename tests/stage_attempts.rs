@@ -108,7 +108,7 @@ fn rejects_out_of_range_budget() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod cli {
     use std::{
         fs,

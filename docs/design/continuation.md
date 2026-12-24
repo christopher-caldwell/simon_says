@@ -67,7 +67,7 @@ Creation uses the existing initialization records. The successor is first saved 
 
 ## Limits
 
-- macOS and the same-user trust boundary. Records are not cryptographically authenticated; checks catch accidents and inconsistent records, not a hostile process with your permissions.
+- Unix and the same-user trust boundary. Records are not cryptographically authenticated; checks catch accidents and inconsistent records, not a hostile process with your permissions.
 - The parent's state is trusted as the accepted record. Preview verifies Git objects and Git's recorded blob, not that the original action did the right thing.
 - No arbitrary stage graph mapping, partial stage completion, history replay, context changes or multi-checkpoint merge. Reused evidence must be JSON and at most 1 MiB.
 - `awaiting_approval` parents are refused rather than carried over.

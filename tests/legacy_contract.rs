@@ -1,5 +1,5 @@
 //! Runs frozen by an earlier version keep their declared output and input checks.
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use sha2::{Digest, Sha256};
 use simon_says::controller;
 use std::{fs, path::Path, process::Command};

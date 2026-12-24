@@ -1,5 +1,5 @@
 //! Independent participants: isolation, attribution, targeted retry, restart and cancellation.
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::Value;
 use std::{
     fs,

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 
 use simon_says::cleanup::cleanup_reviews;
 use simon_says::{controller, routing::Status};

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! Linked continuation runs, against real temporary Git repositories and real controller runs
 //! of a deterministic command fixture. No provider is used.
 use serde_json::Value;

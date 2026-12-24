@@ -2,7 +2,7 @@
 
 ## Run the data report
 
-On macOS, install Rust with Cargo, Git, and Python 3. From the root of the Simon Says checkout, run the block below. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
+On Linux or macOS, install Rust with Cargo, Git, and Python 3. From the root of the Simon Says checkout, run the block below. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
 
 ```sh
 (

@@ -68,7 +68,7 @@ fn scratch_binding_rejects_symlink_components() {
     assert!(!outside.join("child").exists());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn controller_passes_distinct_recorded_scratch_paths_to_each_role() {
     use std::process::Command;

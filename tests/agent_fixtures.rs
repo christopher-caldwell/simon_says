@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! `run --agent-fixtures`: scripted native agents through the real controller, offline.
 use std::{
     fs,

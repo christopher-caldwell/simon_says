@@ -2,11 +2,19 @@
 
 Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
-Simon supports macOS. See [release notes and migration guidance](docs/releases/v0.1.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
+Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.1.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
 
 ## Install
 
-For Apple Silicon, download the archive and checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, verify the archive before extracting it.
+For x86-64 Linux, download the GNU/Linux archive and its checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, run
+
+```sh
+sha256sum -c simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+./simon-says-v0.1.0-x86_64-unknown-linux-gnu/simon-says --version
+```
+
+On Apple Silicon, download the archive and checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, verify the archive before extracting it.
 
 ```sh
 shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256

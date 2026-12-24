@@ -24,7 +24,7 @@ The command checks that `action-N` is the recorded running action and that some 
 
 A confirmed cancellation sets `stopped` ("cancelled by operator"), keeps stdout/stderr and any partial work, writes `cancel-outcome.json`, and dispatches nothing more; `resume` refuses. If the group could not be shown empty, the controller exits with the action still `running`: uncertain, with `failure.json`. In both cases reconcile external effects and use `reset --acknowledge-external-effects`; Simon never replays the action automatically.
 
-Limits: macOS, same user. Confirmation covers only the action's process group. Descendants that left it (new session or group), detached daemons and external effects (API calls, databases) are not stopped or undone. `cancel` refuses when no process holds the lock, because a stale `running` state gives no controller to act and Simon will not signal a recorded PID. Cancelling during preparation, approval, or adoption is refused. An approval or adoption check is not cancellable.
+Cancellation relies on Unix process groups under the same user account. Confirmation covers only the action's process group. Descendants that left it (new session or group), detached daemons and external effects (API calls, databases) are not stopped or undone. `cancel` refuses when no process holds the lock, because a stale `running` state gives no controller to act and Simon will not signal a recorded PID. Cancelling during preparation, approval, or adoption is refused. An approval or adoption check is not cancellable.
 
 ## Choose the command that matches the state
 

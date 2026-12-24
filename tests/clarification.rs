@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! Real CLI round trips for operator clarification, with scripted roles and a fake Codex.
 use serde_json::{json, Value};
 use std::{
