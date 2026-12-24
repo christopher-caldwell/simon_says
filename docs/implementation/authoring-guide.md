@@ -116,6 +116,7 @@ The scenario forces a block and checks the stop. The fixture supplies the answer
 | Run an installed tool | A command Worker reads `SIMON_PACKET`, executes the tool and emits [one response](#action-responses). Freeze helpers that control acceptance. | [Data report](../../examples/data-report/workflow.toml) |
 | Choose between two outcomes | Declare route labels and a transition limit. Return the label, even when its destination equals `on_pass`. | [Direct handoff](../../examples/report-handoff/workflow.toml) |
 | Require independent judgment | Give the Reviewer a concrete rejection condition and an evidence source independent of the Worker's claims. Use `changes_required` for a correctable candidate. | [Correction and acceptance](../../examples/agent-fixtures/workflow.toml) |
+| Preserve a value from this run | Have a command Reviewer compare the candidate field with `run_context` using the workflow’s comparison rule. | [Role handoff](../../examples/role-handoff/README.md) |
 | Check a structured handoff | Name the file in the instructions and check its shape with a command gate that selects a declared route. | [Data dispatch](../../examples/data-dispatch/workflow.toml) |
 | Ask the user or wait for sign-off | Use [clarification](../design/clarification.md) for missing facts before edits. Put approval on the reviewed stage **before** a consequential action. Approval occurs after that stage's work. | [Question and approval](../../examples/clarification/workflow.toml) |
 | Several independent opinions on one question | Declare [participants](#independent-participants) and reconcile their reports in the next stage. | [Offline investigations](../../examples/investigations/README.md) |
@@ -130,7 +131,11 @@ For example, if the announcement needed independent review, “check quality” 
 
 > Compare the place and time in `notice.txt` to `facts.txt` and the audience to `run_context`. Pass only if all three match, the notice is one sentence and it adds no unsupported facts. For a mismatch, return `changes_required` with the observed value, the source value and where to fix it. If the source itself is ambiguous, return `blocked` and identify the conflict. Leave the checkout unchanged.
 
-A correction stays in the same stage. Give the Worker instructions to read `feedback`, repair the candidate and recheck it. A Reviewer cannot repair the file by writing a better answer in its report.
+When an exact value matters, define how to extract and compare it. Simon freezes `run_context` as text. The workflow decides whether spelling, case or whitespace matter. The [role-handoff Reviewer](../../examples/role-handoff/role_action.py) compares the question in `investigation.json` with the entire context after trimming surrounding whitespace. The Worker can send a short report naming the file. The Reviewer opens the candidate file and checks the value independently of that report.
+
+Test a plausible substitution with a valid file. The [role-handoff example](../../examples/role-handoff/README.md) includes an offline test that scripts only the Investigator. Its first draft asks *which* observations were recorded when the user asked *how many*. The real command Reviewer requests a correction. Only the corrected artifact reaches the next stage.
+
+A correction stays in the same stage. Tell the Worker how to use `review_feedback.report`, repair the candidate and recheck it. A Reviewer cannot repair the file by writing a better answer in its report.
 
 ## Before handing it back
 
@@ -319,6 +324,22 @@ The ID is a hash of the run, frozen workflow, stage visit and the exact submissi
 
 Actions run with your user permissions. A command receives its scratch directory in `SIMON_SCRATCH` and the absolute path to its action packet in `SIMON_PACKET`. The packet records the action ID, stage, gate, frozen instructions, and any relevant feedback, routes, and checkpoint IDs.
 
+The `feedback` list contains reports in order from the Worker, Reviewer and Unblocker during this stage visit. Its last item can be an Unblocker message. When a Reviewer requests changes, the correcting Worker also receives this field in new runs.
+
+```json
+{
+  "review_feedback": {
+    "action_id": "action-1",
+    "role": "reviewer",
+    "outcome": "changes_required",
+    "inspected_commit": "<rejected candidate commit>",
+    "report": "Restore the original question in investigation.json."
+  }
+}
+```
+
+Use the outer `action_id` for the current response. The nested ID identifies the review. The request survives clarification, unblocking and restart until the Worker submits a replacement, even at the same commit. Earlier runs can omit this field. After advancement, `last_transition.review_report` carries the passing review.
+
 Commands write only the response to stdout and diagnostics to stderr. Native agents follow the injected protocol in their final message. Follow the instructions for any files and the gate rules below for the response. Copy IDs from the current packet. These examples illustrate different actions, with placeholders for real identities.
 
 ```json
@@ -463,10 +484,19 @@ Examples: `examples/scenarios/dynamic-repair/` (reviewed loop with a changes-req
 A stage may set `max_attempts = N` (1 to 100). Omit it for no limit; existing workflows behave as before.
 
 - Simon counts each Worker invocation it dispatches in one visit to the stage: the first, every one after a Reviewer `changes_required`, after an Unblocker `retry`, and after `reset` of an interrupted action. Reviewer and Unblocker invocations are not counted, and neither is continuing after an answer or a requested revision. Review cycles keep their separate `max_review_cycles` limit.
-- Each dispatch is opaque. Simon does not look inside it, count or limit whatever retries the role performs, or pass the budget to the role. `max_attempts = 5` with five internal retries per dispatch permits 25 internal tries by design. Simon's one response-format correction call inside an action is part of that action and is not a separate attempt.
+- A command owns its internal retries. Simon neither counts those calls nor passes the remaining budget to the command.
 - The count is saved when the action becomes `running`, before the role is invoked, so an interrupted or crashed dispatch stays spent. Reset, resume and restart never refund it. It returns to 0 only when the stage advances, so re-entering the stage through a route starts a new visit with a new budget.
 - Before an over-budget Worker dispatch Simon stops with `stage attempt budget exhausted`. `resume` and `reset` cannot continue it; recover the checkpoint manually or start a continuation under a revised workflow. A cap does not authorize any retry by itself.
 - `status` and `trace` show `stage_attempts` and, in `trace`, `max_attempts` for the current stage.
+
+| What happened | Worker attempts charged | Where to look |
+| --- | ---: | --- |
+| A command Worker called a model twice internally | 1 | One Worker action. Check the command’s own logs or captured stderr for the two calls. |
+| A Worker completed, a Reviewer requested changes, and the Worker ran again | 2 | Worker, Reviewer with `changes_required`, then a new Worker action |
+| Simon corrected a malformed response within the first action | 1 | The action’s `format_correction` flag and `format-correction/` directory |
+| The Worker continued after an operator answer | 0 additional | A new action in the same assignment |
+
+In `simon-says trace RUN_DIR --json`, read `state.stage_attempts` for the current visit’s budget usage. Follow `actions[]` by `action_id`, `gate`, `role`, `recorded_outcome.response_outcome` and `disposition`. Each action’s `attempt` counts records for that stage and gate across visits. Use `evidence.dir` to inspect the original packet, provider output or correction. To make each correction visible to Simon, put the check in a Reviewer and return `changes_required` for a repairable candidate.
 
 ## Run a workflow against scripted agents
 

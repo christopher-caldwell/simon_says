@@ -12,7 +12,7 @@ You can also [install a prebuilt binary](../README.md#install-without-rust). Run
 
 ## Run the data report
 
-This offline example needs Python 3 and the files in [examples/data-report](../examples/data-report/). Cargo installs the CLI separately from the examples. If you don’t have a checkout, [download the v0.1.0 source archive](https://github.com/christopher-caldwell/simon_says/archive/refs/tags/v0.1.0.zip) and extract it.
+This offline example needs Python 3 and the files in [examples/data-report](../examples/data-report/). Cargo installs the CLI separately from the examples. If you don’t have a checkout, [download the v0.2.0 source archive](https://github.com/christopher-caldwell/simon_says/archive/refs/tags/v0.2.0.zip) and extract it.
 
 Run this block from the directory containing `examples/`. It creates a temporary Git project with three sample measurements. A Python Worker validates the input and writes a summary in two stages. A separate Reviewer checks each candidate commit. The example makes no model calls.
 

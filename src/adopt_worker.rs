@@ -210,6 +210,7 @@ pub fn adopt(
             "legacy packet cannot omit configured scratch environment"
         );
     }
+    crate::controller::review_feedback_field(&mut expected_packet, &snapshot, &record.state);
     let answered = crate::controller::conversation_fields(
         &mut expected_packet,
         &record.state,

@@ -2,6 +2,10 @@ use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use simon_says::{controller, routing::Status};
 use std::path::PathBuf;
+
+mod guide;
+mod skills;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -13,6 +17,16 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Print the embedded Markdown index or a guide for this CLI version.
+    Guide {
+        topic: Option<String>,
+        subtopic: Option<String>,
+    },
+    /// Manage the Simon Says skill for Claude Code or Codex.
+    Skills {
+        #[command(subcommand)]
+        action: skills::Action,
+    },
     /// Check a workflow definition and its authoritative references.
     Validate {
         template: PathBuf,
@@ -147,7 +161,6 @@ enum Command {
         #[arg(long, conflicts_with = "retry_create")]
         adopt_existing: bool,
     },
-    /// Remove only clean, verified review worktrees from a completed run.
     /// Allow or stop agent questions in a run.
     Conversation { run_dir: PathBuf, setting: Toggle },
     /// Talk to an agent about its open question (omit --participant for an ordinary run) or
@@ -155,6 +168,7 @@ enum Command {
     Discuss(ParticipantMessage),
     /// Reopen one participant's assignment to replace its submitted report.
     Revise(ParticipantMessage),
+    /// Remove only clean, verified review worktrees from a completed run.
     CleanupReviews {
         run_dir: PathBuf,
         #[arg(long)]
@@ -348,6 +362,8 @@ fn request(args: &ContinueArgs) -> simon_says::continuation::Request<'_> {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Skills { action } => action.run()?,
+        Command::Guide { topic, subtopic } => guide::print(topic.as_deref(), subtopic.as_deref())?,
         Command::Validate { template, report } => {
             let s = simon_says::Snapshot::create(&template)?;
             println!("valid: {}", s.sha256);
