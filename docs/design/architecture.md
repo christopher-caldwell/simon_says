@@ -22,7 +22,7 @@ CLI (run, resume, status, reset) ------------> Workflow controller
                                                  /   \
                                          command   provider adapters
                                                  \   /
-                                    response / artifacts / Git commit
+                                    response / Git commit
                                                   |
                                     mechanical validator
                                                   |
@@ -37,7 +37,7 @@ May propose stages, agent profiles, tasks, required inputs and outputs, Reviewer
 
 ### Generic Rust controller
 
-Loads and freezes the template; assigns a unique action ID; constructs precise action packets; invokes roles; validates response envelopes, declared artifacts, and Git invariants; records checkpoints and events; applies only permitted transitions. It doesn't decide whether a deck simulation or engineering review is substantively correct.
+Loads and freezes the template; assigns a unique action ID; constructs precise action packets; invokes roles; validates response envelopes, frozen files, and Git invariants; records checkpoints and events; applies only permitted transitions. It doesn't decide whether a deck simulation or engineering review is substantively correct.
 
 ### Role worker
 

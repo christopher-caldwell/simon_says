@@ -1,1 +1,1 @@
-Summarize the validation report.
+Summarize reports/validation.json in reports/report.md.

@@ -2,7 +2,7 @@ schema_version = 1
 name = "csv-questions"
 purpose = "Prepare questions about a CSV, run code to gather evidence, and answer the questions."
 start = "questions"
-frozen_project_files = ["workflow.toml", "data.csv", "instructions.md", "questions-profile.md", "code-profile.md", "analysis-profile.md", "questions.schema.json", "evidence.schema.json", "answers.schema.json"]
+frozen_project_files = ["workflow.toml", "data.csv", "instructions.md", "questions-profile.md", "code-profile.md", "analysis-profile.md", "questions.schema.json", "evidence.schema.json", "answers.schema.json", "check.py"]
 
 [roles.question_writer]
 kind = "agent"
@@ -28,28 +28,27 @@ effort = "medium"
 profile = "analysis-profile.md"
 timeout_seconds = 300
 
+[roles.gate]
+kind = "command"
+argv = ["python3", "-B", "check.py"]
+
 [stages.questions]
 worker = "question_writer"
+reviewer = "gate"
+max_review_cycles = 2
 instructions = "instructions.md"
-inputs = ["data.csv"]
-outputs = ["questions.json"]
-output_schema = "questions.schema.json"
 on_pass = "gather"
 
 [stages.gather]
 worker = "code_runner"
+reviewer = "gate"
+max_review_cycles = 2
 instructions = "instructions.md"
-inputs = ["data.csv", "questions.json"]
-protected_inputs = ["questions.json"]
-outputs = ["evidence.json"]
-output_schema = "evidence.schema.json"
 on_pass = "analyze"
 
 [stages.analyze]
 worker = "analyst"
+reviewer = "gate"
+max_review_cycles = 2
 instructions = "instructions.md"
-inputs = ["data.csv", "questions.json", "evidence.json"]
-protected_inputs = ["questions.json", "evidence.json"]
-outputs = ["answers.json"]
-output_schema = "answers.schema.json"
 on_pass = "complete"

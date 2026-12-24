@@ -287,12 +287,8 @@ fn clean(repo: &Path) -> Result<()> {
     verify_tracked_contents(repo)?;
     Ok(())
 }
-// An ignored file in a managed checkout is not part of the Git candidate,
-// but a later Worker could still read or execute it. Reviewers get a fresh
-// checkout and therefore could not inspect those bytes. Reject all ignored
-// content in managed worktrees. Empty directory trees carry no candidate bytes
-// and are permitted; never apply this rule to the user's source
-// checkout, where ignored files are expected and remain untouched.
+// A freshly created checkout must hold nothing but the commit. Ignored dependencies and
+// caches created later are allowed: they stay outside checkpoints.
 fn only_empty_ignored_directories(repo: &Path, status: &[u8]) -> Result<bool> {
     use std::os::unix::ffi::OsStrExt;
     let mut examined = 0usize;
@@ -328,23 +324,46 @@ fn only_empty_ignored_directories(repo: &Path, status: &[u8]) -> Result<bool> {
     }
     Ok(true)
 }
-fn clean_managed(repo: &Path) -> Result<()> {
-    clean(repo)?;
-    let output = git(
-        repo,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=matching",
-            "--ignore-submodules=none",
-        ],
-    )?;
-    ensure!(
-        only_empty_ignored_directories(repo, &output.stdout)?,
-        "managed worktree contains ignored or untracked files; preserve them and reconcile explicitly"
-    );
+/// The first file Git does not track that writing `paths` would overwrite or remove: one at the
+/// same path, under it, or where a parent directory is needed. Compared case-insensitively.
+pub(crate) fn untracked_collision<'a>(
+    repo: &Path,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<String>> {
+    fn parents(path: &str) -> impl Iterator<Item = &str> {
+        path.match_indices('/').map(move |(i, _)| &path[..i])
+    }
+    let files: std::collections::BTreeSet<String> =
+        paths.into_iter().map(str::to_lowercase).collect();
+    let directories: std::collections::BTreeSet<&str> =
+        files.iter().flat_map(|f| parents(f)).collect();
+    let others = git(repo, &["ls-files", "--others", "-z"])?;
+    Ok(others
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            String::from_utf8_lossy(n)
+                .trim_end_matches('/')
+                .to_lowercase()
+        })
+        .find(|other| {
+            files.contains(other)
+                || directories.contains(other.as_str())
+                || parents(other).any(|p| files.contains(p))
+        }))
+}
+/// Refuse a restore of `commit` that would replace any file outside the index. Git would
+/// silently overwrite ignored files.
+fn restore_overwrites_nothing(repo: &Path, commit: &str) -> Result<()> {
+    let tree = git(repo, &["ls-tree", "-r", "-z", "--name-only", commit])?;
+    let files = String::from_utf8_lossy(&tree.stdout);
+    let files = files.split('\0').filter(|n| !n.is_empty());
+    if let Some(other) = untracked_collision(repo, files)? {
+        anyhow::bail!(
+            "reset refused: restoring the checkpoint would overwrite {other}; preserve it outside the checkout"
+        );
+    }
     Ok(())
 }
 
@@ -613,7 +632,8 @@ impl Worktree {
     /// Create a separate detached review checkout at an already verified candidate.
     /// `review_dir` is an existing, caller-owned empty directory for one action.
     pub fn create_review(&self, candidate: &str, review_dir: &Path) -> Result<Self> {
-        self.verify_candidate(candidate, &self.baseline)?;
+        // The checkout may hold preserved unfinished work; the review sees only the commit.
+        self.verify_position(candidate, &self.baseline)?;
         let review_dir = canonical(review_dir)?;
         ensure!(
             review_dir.starts_with(&self.run_dir)
@@ -713,9 +733,9 @@ impl Worktree {
     }
     pub fn verify_clean(&self) -> Result<()> {
         self.verify_owned()?;
-        clean_managed(&self.path)
+        clean(&self.path)
     }
-    /// Reject ignored as well as untracked or tracked mutations in a fresh review checkout.
+    /// Reject ignored as well as untracked or tracked mutations in a fresh checkout.
     pub fn verify_pristine(&self) -> Result<()> {
         self.verify_owned()?;
         let status = git(
@@ -731,12 +751,92 @@ impl Worktree {
         )?;
         ensure!(
             only_empty_ignored_directories(&self.path, &status.stdout)?,
-            "review checkout has tracked, untracked or ignored changes"
+            "checkout has tracked, untracked or ignored changes"
         );
         Ok(())
     }
     /// Verify HEAD, ancestry and clean status before a candidate can be reviewed.
     pub fn verify_candidate(&self, candidate: &str, ancestor_commit: &str) -> Result<()> {
+        self.verify_position(candidate, ancestor_commit)?;
+        clean(&self.path)
+    }
+    /// As `verify_candidate`, but keep uncommitted work: HEAD must still be exactly
+    /// `checkpoint` and the index must hide nothing.
+    pub fn verify_held(&self, checkpoint: &str, ancestor_commit: &str) -> Result<()> {
+        self.verify_position(checkpoint, ancestor_commit)?;
+        no_hidden_index_changes(&self.path)
+    }
+    /// A continued Worker may keep drafts, but must not execute edited gate code.
+    pub(crate) fn verify_frozen_checkout(&self, checkpoint: &str, paths: &[String]) -> Result<()> {
+        if !paths.is_empty() {
+            let mut args = vec![
+                "--literal-pathspecs",
+                "diff",
+                "--name-only",
+                "--no-ext-diff",
+                checkpoint,
+                "--",
+            ];
+            args.extend(paths.iter().map(String::as_str));
+            ensure!(git(&self.path, &args)?.stdout.is_empty(),
+                "unfinished work changed a frozen authority file; inspect the checkout before continuing");
+        }
+        Ok(())
+    }
+    /// Whether tracked or nonignored untracked content differs from HEAD.
+    pub fn has_changes(&self) -> Result<bool> {
+        self.verify_owned()?;
+        let status = git(
+            &self.path,
+            &["status", "--porcelain=v1", "--untracked-files=all"],
+        )?;
+        Ok(!status.stdout.is_empty() || verify_tracked_contents(&self.path).is_err())
+    }
+    /// Digest of HEAD and every tracked or nonignored uncommitted change, to show that
+    /// something which should only read the checkout left it alone.
+    pub(crate) fn fingerprint(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        self.verify_owned()?;
+        no_hidden_index_changes(&self.path)?;
+        let status = git(
+            &self.path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+        )?
+        .stdout;
+        let mut hash = Sha256::new();
+        hash.update(self.head()?);
+        hash.update(git(&self.path, &["ls-files", "--stage", "-z"])?.stdout);
+        hash.update(&status);
+        for entry in status.split(|b| *b == 0).filter(|e| e.len() > 3) {
+            let path = self
+                .path
+                .join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&entry[3..]));
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            hash.update(meta.permissions().mode().to_le_bytes());
+            let content = if meta.is_symlink() {
+                std::fs::read_link(&path)?
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else if meta.is_file() {
+                std::fs::read(&path)?
+            } else {
+                Vec::new()
+            };
+            hash.update((content.len() as u64).to_le_bytes());
+            hash.update(content);
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }
+    fn verify_position(&self, candidate: &str, ancestor_commit: &str) -> Result<()> {
         self.verify_owned()?;
         detached(&self.path)?;
         exact_commit(&self.path, candidate)?;
@@ -746,7 +846,7 @@ impl Worktree {
             git_text(&self.path, &["rev-parse", "--verify", "HEAD^{commit}"])? == candidate,
             "candidate does not match worktree HEAD"
         );
-        clean_managed(&self.path)
+        Ok(())
     }
     /// Checkpoint role work in the isolated checkout, preserving ignored files.
     pub fn checkpoint_changes(&self, checkpoint: &str) -> Result<String> {
@@ -756,20 +856,6 @@ impl Worktree {
         let head = git_text(&self.path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
         ancestor(&self.path, &self.baseline, checkpoint)?;
         ancestor(&self.path, checkpoint, &head)?;
-        let ignored = git(
-            &self.path,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-            ],
-        )?;
-        ensure!(
-            ignored.stdout.is_empty(),
-            "managed worktree contains ignored or untracked files; preserve them and reconcile explicitly"
-        );
         git(&self.path, &["add", "--all", "--", "."])?;
         let changes = git(&self.path, &["diff", "--cached", "--name-only", "-z"])?;
         if !changes.stdout.is_empty() {
@@ -792,30 +878,25 @@ impl Worktree {
         self.verify_candidate(&candidate, checkpoint)?;
         Ok(candidate)
     }
-    /// Explicitly discard tracked changes in this verified worktree and restore
-    /// a known checkpoint. Any untracked *or ignored* files cause refusal: Git
-    /// reset may otherwise overwrite them. Never removes untracked files.
+    /// Explicitly discard tracked changes in this verified worktree and restore a known
+    /// checkpoint. Ignored files are preserved, and a restore that would overwrite one is
+    /// refused. Nonignored untracked files are refused too, since a later checkpoint would
+    /// adopt them. Never removes untracked files itself.
     pub fn reset_to(&self, checkpoint: &str) -> Result<()> {
         self.verify_owned()?;
         detached(&self.path)?;
         no_hidden_index_changes(&self.path)?;
         ancestor(&self.path, &self.baseline, checkpoint)?;
-        let status = git(
+        let untracked = git(
             &self.path,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignored=matching",
-                "--ignore-submodules=none",
-            ],
+            &["ls-files", "--others", "--exclude-standard", "-z"],
         )?;
-        for entry in status.stdout.split(|b| *b == 0) {
-            if entry.starts_with(b"??") || entry.starts_with(b"!!") {
-                bail!("reset refused: untracked or ignored files require manual reconciliation");
-            }
-        }
+        ensure!(
+            untracked.stdout.is_empty(),
+            "reset refused: untracked files require manual reconciliation; preserve them outside the checkout: {}",
+            String::from_utf8_lossy(&untracked.stdout).replace('\0', " ")
+        );
+        restore_overwrites_nothing(&self.path, checkpoint)?;
         git(&self.path, &["reset", "--hard", checkpoint])?;
         self.verify_candidate(checkpoint, &self.baseline)
     }

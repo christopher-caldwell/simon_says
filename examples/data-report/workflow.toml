@@ -1,6 +1,7 @@
 schema_version = 1
 name = "data-report-example"
 start = "validate"
+frozen_project_files = ["workflow_action.py", "input.json"]
 
 [roles.worker]
 kind = "command"
@@ -19,9 +20,6 @@ worker = "worker"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "validate.md"
-inputs = ["input.json"]
-outputs = ["validation.json"]
-output_schema = "validation.schema.json"
 on_pass = "report"
 max_review_cycles = 3
 
@@ -30,8 +28,5 @@ worker = "worker"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "report.md"
-inputs = ["validation.json"]
-outputs = ["summary.json"]
-output_schema = "summary.schema.json"
 on_pass = "complete"
 max_review_cycles = 3

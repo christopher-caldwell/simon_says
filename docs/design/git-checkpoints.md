@@ -17,8 +17,8 @@ The existing Build controller's `checkpoint_commit` advances after a valid Worke
 ## Proposed v0 sequence
 
 1. At initialization require a clean Git-visible starting checkout. Record baseline commit, chosen run worktree/branch identity, and frozen template digest.
-2. Worker runs within a controlled run worktree. Completed workers report a candidate commit descended from the valid starting commit and equal to the run worktree's `HEAD`, with no uncommitted work.
-3. Validate declared output files at **that exact commit**, not an arbitrary file on the parent checkout. Where possible, validate changed paths and required schemas.
+2. Worker runs within a controlled run worktree. Completed workers report a candidate commit descended from the valid starting commit and equal to the run worktree's `HEAD`, with no uncommitted tracked or nonignored work.
+3. Check frozen project files at **that exact commit**. Output checks are authored as command gates.
 4. Reviewer reads the exact candidate in a disposable detached worktree and cannot alter the artifact being assessed.
 5. Reviewer `pass`: record stage accepted checkpoint and route to the next stage.
 6. Reviewer `changes_required`: retain candidate and feedback, then route same-stage Worker for a descendant corrective commit.
@@ -26,15 +26,19 @@ The existing Build controller's `checkpoint_commit` advances after a valid Worke
 
 ## Worktree safety
 
-**Proposed safe default:** use a dedicated run worktree/branch to prevent destructive resets in the user's ordinary working tree. Verify a detached review's clean state before/after invocation. Never `git reset --hard` or `git clean -fd` an arbitrary checkout passed without guarding ownership, run identity, and checkpoint ancestry.
+**Proposed safe default:** use a dedicated run worktree/branch to prevent destructive resets in the user's ordinary working tree. Verify a detached review's ownership, and its clean state after a `pass`, `changes_required` or `retry`. Never `git reset --hard` or `git clean -fd` an arbitrary checkout passed without guarding ownership, run identity, and checkpoint ancestry.
 
 This differs from some current Orchestrate Build details; the implementation team must explicitly decide whether to reuse the existing checkout policy for the first spike or introduce run worktrees immediately. Either approach must make reset consequences visible and be proven against real repos.
 
+## Ignored files and unfinished work
+
+Ignored dependencies and caches stay in managed checkouts, outside checkpoints. Reset keeps them, refuses while nonignored untracked files remain, and refuses a restore that would overwrite any file Git does not track. A blocked or clarifying Worker's uncommitted work stays in the run worktree without being accepted; an explicit reset discards its tracked changes. Edits in a Reviewer checkout after `pass` or `changes_required`, or a blocked or clarifying Reviewer or Unblocker checkout, stay there and are never merged.
+
 ## Outputs and large files
 
-In v0, declared artifacts are normal repository files and their exact content can be derived from the candidate commit. Do not silently stage secrets, huge binary caches, or intermediate model transcripts as product artifacts. Keep invocation logs and runtime metadata outside the product working tree; track references/digests in durable run state.
+Artifacts meant to be reviewed or handed on are normal repository files whose exact content comes from the candidate commit. Do not silently stage secrets, huge binary caches, or intermediate model transcripts as product artifacts. Keep invocation logs and runtime metadata outside the product working tree; track references/digests in durable run state.
 
-Define a path policy for ignored outputs (`.gitignore`), LFS assets and symlinks. Preferred v0: fail closed when a required output is not Git-visible in the candidate. This is a deliberate constraint to keep evidence reproducible.
+Ignored outputs are not part of the candidate, so a gate running in a fresh review checkout will not see them.
 
 ## Git's limit
 

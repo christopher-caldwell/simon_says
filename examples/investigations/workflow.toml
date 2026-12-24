@@ -1,0 +1,42 @@
+schema_version = 1
+name = "investigations"
+purpose = "Investigate one ticket independently four times, then reconcile the reports."
+start = "prep"
+frozen_project_files = ["role.py", "ticket.txt"]
+
+[roles.prep]
+kind = "command"
+argv = ["python3", "-B", "role.py", "prep"]
+[roles.code_reader]
+kind = "command"
+argv = ["python3", "-B", "role.py", "code"]
+[roles.data_reader]
+kind = "command"
+argv = ["python3", "-B", "role.py", "data"]
+[roles.reconciler]
+kind = "command"
+argv = ["python3", "-B", "role.py", "reconcile"]
+
+[stages.prep]
+worker = "prep"
+instructions = "prep.md"
+on_pass = "investigate"
+
+[stages.investigate]
+instructions = "investigate.md"
+on_pass = "reconcile"
+# Optional: a participant whose action finished and was rejected is retried once.
+max_attempts = 2
+# Optional: hold the handoff for the operator. "group" or "individual"; omitted advances.
+# approval = "group"
+
+[stages.investigate.participants]
+a = "code_reader"
+b = "code_reader"
+c = "data_reader"
+d = "data_reader"
+
+[stages.reconcile]
+worker = "reconciler"
+instructions = "reconcile.md"
+on_pass = "complete"

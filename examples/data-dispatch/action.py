@@ -89,7 +89,8 @@ def main():
         elif packet['stage'] == 'normalize':
             before = json.loads(git('show', packet['baseline_commit'] + ':records.json'))
             expected = [{'id': item['id'], 'amount': item['amount'].strip()} for item in before]
-            if (read('records.json') != expected or report['needs_cleanup']
+            audit_changed = git('show', packet['baseline_commit'] + ':audit.json') != Path('audit.json').read_text().strip()
+            if (audit_changed or read('records.json') != expected or report['needs_cleanup']
                     or read('repair.json')['normalized'] != read('audit.json')['needs_cleanup']):
                 respond(packet, 'changes_required', 'Correct the normalization without changing record values.', inspected=head)
             else:

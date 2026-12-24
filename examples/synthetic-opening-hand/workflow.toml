@@ -1,6 +1,7 @@
 schema_version = 1
 name = "synthetic-opening-hand"
 start = "simulate"
+frozen_project_files = ["action.py", "experiment.json"]
 
 [roles.worker]
 kind = "command"
@@ -17,9 +18,6 @@ worker = "worker"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "simulate.md"
-inputs = ["experiment.json"]
-outputs = ["samples.json"]
-output_schema = "samples.schema.json"
 on_pass = "analyze"
 max_review_cycles = 3
 
@@ -28,8 +26,5 @@ worker = "worker"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "analyze.md"
-inputs = ["samples.json"]
-outputs = ["analysis.json"]
-output_schema = "analysis.schema.json"
 on_pass = "complete"
 max_review_cycles = 3

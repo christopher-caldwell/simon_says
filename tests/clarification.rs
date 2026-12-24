@@ -409,13 +409,15 @@ fn reviewer_question_keeps_candidate_and_review_identity() {
 
 #[test]
 fn dirty_unconfigured_and_tampered_states_fail_safely() {
-    // A role that dirties the checkout and then asks does not get a pending question.
+    // Work left before asking is kept, unaccepted, and reaches the answered role.
     let fx = fixture(false, true);
-    let (run, _) = fx.start("dirty", &[("FAKE_MODE", "dirty")]);
-    let t = trace(&fx, &run);
-    assert_eq!(t["state"]["status"], "running"); // uncertain: explicit reset required
-    assert!(t["state"]["pending_clarification"].is_null());
-    assert!(!run.join("actions/action-1").exists());
+    let (run, out) = fx.start("dirty", &[("FAKE_MODE", "dirty")]);
+    ok(&out);
+    let asked = status(&fx, &run);
+    assert_eq!(asked["state"]["status"], "awaiting_clarification");
+    assert_eq!(asked["state"]["unfinished_work"], true);
+    assert!(asked["state"]["candidate_commit"].is_null());
+    assert!(run.join("worktree/scribble.txt").exists());
     // A role that did not opt in cannot ask.
     let fx2 = fixture(false, false);
     let (run2, _) = fx2.start("closed", &[]);
@@ -445,26 +447,24 @@ fn dirty_unconfigured_and_tampered_states_fail_safely() {
 }
 
 #[test]
-fn repeated_questions_stop_at_a_bound() {
+fn follow_up_questions_are_not_capped() {
     let fx = fixture(false, true);
     let env = [("FAKE_MODE", "always")];
     let (run, o) = fx.start("run", &env);
     ok(&o);
-    for round in 0..3 {
+    for round in 0..5 {
         let id = pending(&fx, &run)["request_id"]
             .as_str()
             .unwrap()
             .to_owned();
         assert_eq!(pending(&fx, &run)["question"], format!("question {round}"));
         ok(&answer(&fx, &run, &id, "a"));
-        let _ = fx.cli(&["resume", run.to_str().unwrap()], &env, None);
+        ok(&fx.cli(&["resume", run.to_str().unwrap()], &env, None));
     }
-    let s = status(&fx, &run);
-    assert_eq!(s["state"]["status"], "stopped");
-    assert!(s["state"]["stop_reason"]
-        .as_str()
-        .unwrap()
-        .contains("clarification limit"));
+    assert_eq!(
+        status(&fx, &run)["state"]["status"],
+        "awaiting_clarification"
+    );
 }
 
 #[test]

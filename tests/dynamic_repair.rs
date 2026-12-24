@@ -256,21 +256,6 @@ fn direct_role_cannot_select_an_undeclared_route() {
 }
 
 #[test]
-fn direct_handoff_rejects_invalid_output_before_dispatching_next_role() {
-    let (_temp, repo, run_dir) = direct_fixture("repairable");
-    fs::write(
-        repo.join("result.schema.json"),
-        r#"{"type":"object","required":["missing"]}"#,
-    )
-    .unwrap();
-    git(&repo, &["add", "result.schema.json"]);
-    git(&repo, &["commit", "-qm", "require missing output"]);
-    assert!(!run(&repo, &run_dir).status.success());
-    assert_eq!(status(&run_dir)["state"]["stage"], "simulate");
-    assert!(!run_dir.join("actions/action-1").exists());
-}
-
-#[test]
 fn issue_dispatches_authored_repair_role_and_rechecks_the_fixed_candidate() {
     let (_temp, repo, run_dir) = fixture("repairable", false);
     success(run(&repo, &run_dir));
@@ -397,7 +382,7 @@ fn missing_or_undeclared_reviewer_route_cannot_dispatch_a_role_or_replay() {
 }
 
 #[test]
-fn ignored_worker_file_prevents_review_and_is_not_deleted_by_reset() {
+fn ignored_worker_file_stays_outside_the_reviewed_candidate() {
     let (_temp, repo, run_dir) = fixture("repairable", false);
     fs::write(repo.join(".gitignore"), "ignored-helper.tmp\n").unwrap();
     let action_path = repo.join("action.py");
@@ -409,32 +394,13 @@ fn ignored_worker_file_prevents_review_and_is_not_deleted_by_reset() {
     fs::write(&action_path, code).unwrap();
     git(&repo, &["add", ".gitignore", "action.py"]);
     git(&repo, &["commit", "-qm", "fixture with ignored side file"]);
-    let output = run(&repo, &run_dir);
-    assert!(
-        !output.status.success(),
-        "ignored side file must prevent candidate acceptance"
-    );
-    let state = status(&run_dir);
-    assert_eq!(state["state"]["status"], "running");
-    assert_eq!(state["state"]["gate"], "worker");
-    assert!(!run_dir.join("actions/action-1").exists());
+    success(run(&repo, &run_dir));
+    assert_eq!(status(&run_dir)["state"]["status"], "complete");
     let ignored = run_dir.join("worktree/ignored-helper.tmp");
     assert_eq!(fs::read_to_string(&ignored).unwrap(), "unreviewed content");
-    let resumed = cli(&["resume", run_dir.to_str().unwrap()]);
-    assert!(
-        !resumed.status.success(),
-        "uncertain action must not replay"
-    );
-    let reset = cli(&[
-        "reset",
-        run_dir.to_str().unwrap(),
-        "--acknowledge-external-effects",
-    ]);
-    assert!(
-        !reset.status.success(),
-        "reset must not remove ignored content"
-    );
-    assert_eq!(fs::read_to_string(&ignored).unwrap(), "unreviewed content");
+    assert!(!run_dir
+        .join("reviews/action-1/worktree/ignored-helper.tmp")
+        .exists());
     assert!(!repo.join("ignored-helper.tmp").exists());
 }
 

@@ -31,8 +31,8 @@ pub struct Entry {
     pub report: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
-    /// Worker `complete` only: declared stage output paths and their full content. Simon's
-    /// normal checkpoint then commits them; nothing else can be written.
+    /// Worker `complete` only: confined project paths and their full content. Simon's
+    /// normal checkpoint then commits them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub writes: BTreeMap<String, String>,
 }
@@ -43,7 +43,7 @@ pub struct FixtureCall {
     pub index: usize,
     pub fixtures_sha256: String,
     pub entry: Entry,
-    /// Stage `outputs`: the only paths a Worker fixture may write.
+    /// Legacy stage `outputs`; when nonempty, the only paths a Worker fixture may write.
     pub allowed_writes: Vec<String>,
 }
 
@@ -110,7 +110,6 @@ pub fn parse(text: &str, workflow: &Workflow) -> Result<Fixtures> {
             e.outcome,
             e.gate
         );
-        ensure!(!e.report.trim().is_empty(), "{at}: empty report");
         if let Some(route) = &e.route {
             ensure!(
                 stage.routes.contains_key(route),
@@ -126,7 +125,11 @@ pub fn parse(text: &str, workflow: &Workflow) -> Result<Fixtures> {
             for (path, body) in &e.writes {
                 crate::validate_relative_path(path).with_context(|| at.clone())?;
                 ensure!(
-                    stage.outputs.contains(path),
+                    !workflow.frozen_project_files.contains(path),
+                    "{at}: {path} is a frozen project file"
+                );
+                ensure!(
+                    stage.outputs.is_empty() || stage.outputs.contains(path),
                     "{at}: {path} is not a declared output of stage {}",
                     e.stage
                 );
@@ -240,7 +243,7 @@ pub fn serve(call: &FixtureCall, cwd: &Path, action_dir: &Path) -> Result<Invoca
             }
             for (path, body) in &e.writes {
                 ensure!(
-                    call.allowed_writes.contains(path),
+                    call.allowed_writes.is_empty() || call.allowed_writes.contains(path),
                     "fixture write {path} is not a declared output"
                 );
                 crate::validate_relative_path(path)?;

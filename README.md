@@ -1,6 +1,6 @@
 # Simon Says
 
-Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints and declared outputs, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
+Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
 Simon currently supports macOS. This is an early runtime with open v0 acceptance work. [Implementation status](docs/implementation/status.md)
 
@@ -29,6 +29,7 @@ To ask an agent to build one, give it access to this repository and replace the 
 - Pass a report directly between roles. [Report handoff example](examples/report-handoff/README.md)
 - Have three models ask questions, run code, and answer from a CSV file. [CSV example](examples/csv-questions/README.md)
 - Let a declared route dispatch a repair role and return to verification. [Model dispatch example](examples/model-dispatch/README.md)
+- Investigate one question several times independently. [Offline investigations](examples/investigations/README.md)
 - Coordinate workers on a single task. [Offline fan-out](examples/fanout-offline/README.md) · [Live team brief](examples/team-brief/README.md)
 
 Check a workflow's routes and bounds with `simon-says validate workflow.toml --report`, and test its intended paths with scripted responses using `simon-says scenario scenario.toml` ([scenario tests](docs/implementation/authoring-guide.md#preflight-and-scenario-tests)). Scenarios run no providers, commands or Git.

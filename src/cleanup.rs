@@ -53,7 +53,12 @@ fn directory(path: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn inspect_review(root: &Path, worker: &Worktree, review_dir: &Path, id: &str) -> Result<Worktree> {
+fn inspect_review(
+    root: &Path,
+    worker: &Worktree,
+    review_dir: &Path,
+    id: &str,
+) -> Result<Option<Worktree>> {
     directory(review_dir)?;
     let path = review_dir.join("worktree");
     directory(&path)?;
@@ -90,16 +95,37 @@ fn inspect_review(root: &Path, worker: &Worktree, review_dir: &Path, id: &str) -
             && review.baseline == commit,
         "recorded review worktree does not match action identity"
     );
-    review
+    review.verify_owned()?;
+    if let Err(error) = review
         .verify_candidate(commit, commit)
-        .context("review checkout is not its recorded clean candidate")?;
-    review.verify_pristine()?;
-    Ok(review)
+        .and_then(|()| review.verify_pristine())
+    {
+        // A blocked or clarifying role may leave unfinished work, ignored or not; keep it.
+        let outcome: Value =
+            serde_json::from_slice(&regular_file(&action_dir.join("outcome.json"))?)?;
+        let response: Option<Value> = outcome["response"]
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok());
+        let kept = match response.as_ref().and_then(|r| r["outcome"].as_str()) {
+            Some("blocked" | "clarify") => true,
+            // A verdict may keep its own edits while HEAD is still the reviewed commit.
+            Some("pass" | "changes_required") => {
+                review.verify_held(commit, commit).is_ok() && review.has_changes()?
+            }
+            _ => false,
+        };
+        if kept {
+            return Ok(None);
+        }
+        return Err(error.context("review checkout is not its recorded clean candidate"));
+    }
+    Ok(Some(review))
 }
 /// Remove only clean, registered detached Reviewer/Unblocker worktrees from a
 /// completed run. The worker worktree, all action evidence and run state are
-/// retained. A missing, changed, dirty, ignored or unidentifiable checkout
-/// causes refusal. Re-running after a partial cleanup skips already removed
+/// retained. A checkout holding tracked, untracked or ignored changes from a blocked or
+/// clarifying action is retained; any other missing, changed, dirty (including ignored data)
+/// or unidentifiable checkout causes refusal. Re-running after a partial cleanup skips already removed
 /// worktrees. The caller must ensure that no action descendants remain alive.
 pub fn cleanup_reviews(run_dir: &Path) -> Result<usize> {
     let store = RunStore::open(run_dir)?;
@@ -137,16 +163,15 @@ pub fn cleanup_reviews(run_dir: &Path) -> Result<usize> {
         {
             continue;
         }
-        targets.push((
-            dir.clone(),
-            id.clone(),
-            inspect_review(store.root(), &worker, &dir, &id)?,
-        ));
+        if let Some(review) = inspect_review(store.root(), &worker, &dir, &id)? {
+            targets.push((dir.clone(), id.clone(), review));
+        }
     }
     let mut count = 0;
     for (dir, id, review) in targets {
         store.verify_lock()?;
-        let checked = inspect_review(store.root(), &worker, &dir, &id)?;
+        let checked = inspect_review(store.root(), &worker, &dir, &id)?
+            .context("review checkout changed during cleanup")?;
         ensure!(
             checked.git_dir == review.git_dir
                 && checked.baseline == review.baseline

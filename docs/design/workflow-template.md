@@ -44,9 +44,6 @@ worker = "simulator"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "stages/simulate.md"
-inputs = ["decks/current.json", "config/simulation.json"]
-outputs = ["results/simulation.json"]
-output_schema = "schemas/simulation.schema.json"
 on_pass = "analyze"
 max_review_cycles = 3
 
@@ -55,9 +52,6 @@ worker = "analyst"
 reviewer = "reviewer"
 unblocker = "unblocker"
 instructions = "stages/analyze.md"
-inputs = ["results/simulation.json"]
-outputs = ["results/analysis.json"]
-output_schema = "schemas/analysis.schema.json"
 on_pass = "complete"
 max_review_cycles = 3
 ```
@@ -68,9 +62,11 @@ This example assumes a command adapter that returns the standard action envelope
 
 V0 supports unique named stages and an explicit `on_pass` destination (another stage or reserved `complete`). A stage may also declare route labels mapped to destinations. Without a Reviewer, the Worker selects a label. With a Reviewer, the Reviewer selects by default, or `route_selector = "worker"` lets the Worker select one subject to review. The controller resolves the declared label. Named routes or cycles require a finite `max_stage_transitions`. Built-in bounded `changes_required → same Worker` and `blocked → Unblocker → originating gate` routes remain separate. A stop is represented by durable run status, not a guessed route. Arbitrary condition expressions, nested graphs and parallel branches remain out of scope. See [ADR-0006](../decisions/0006-workflow-defined-role-routing.md).
 
-Reviewers and Unblockers are optional. A direct stage passes its result to the next configured role. When outputs or schemas are declared, the controller checks them; domain judgment belongs to the configured roles.
+Reviewers and Unblockers are optional. A direct stage passes its result to the next configured role. The controller does not check what a role produces; checks and judgment belong to the configured roles, including command gates.
 
 The action protocol has three fixed gate types (`worker`, `reviewer`, `unblocker`); these are not a fixed catalog of domain roles. Each workflow defines its own named roles, profiles, models, and stage assignments. A named role such as a simulator, investigator, or fixer can be assigned to a stage, and declared routes determine which stage runs next.
+
+An agent role may set `session` to `always_fresh` (default) or `resume_when_possible`. A stage may replace `worker` with a `participants` table (ID to role). All are required, and it takes only `instructions`, `on_pass`, `max_attempts` and `approval` (`group` or `individual`; omitted advances automatically). See [independent participants](../implementation/authoring-guide.md#independent-participants).
 
 ## Preflight validation
 
@@ -78,18 +74,19 @@ Reject before launch:
 
 - Invalid schema version, unknown mandatory keys, duplicate stage/role names, invalid identifiers.
 - Missing entry stage; unknown targets; unreachable stages; no route to completion; unbounded conditional routes or cycles.
-- Missing instructions, profiles, schema files, or declared starting inputs.
+- Missing instructions or profiles.
+- The removed `inputs`, `protected_inputs`, `outputs`, `output_schema` or continuation `schema` fields.
 - A reference escaping the workflow/template/run root, untrusted symlinks in authoritative paths, or absolute paths when the policy requires relative paths.
 - Unsupported provider/model/effort combination where the adapter can detect it; other provider failures are reported at invocation.
 - A stage without a Worker, or a declared Reviewer or Unblocker that does not exist.
 - Missing limits or impossible bounds for retries/corrections.
 - An inconsistent or dirty source baseline as defined by [Git checkpoint rules](git-checkpoints.md).
 
-## Explicitly model-authored data contract
+## Model-authored data contract
 
-A model chooses domain input/output names and can produce JSON Schema files and Markdown acceptance criteria. The engine checks path existence, allowed locations, type/schema (where specified), hashes, action identity, and commit provenance. It does **not** interpret words such as “the simulation is statistically reliable” as machine-checkable unless a verifier has been supplied.
+A model names its files and states acceptance criteria in Markdown instructions. To enforce them it authors a command gate. The engine checks action identity, commit provenance, frozen files and declared routes. It does **not** interpret words such as “the simulation is statistically reliable”.
 
-For opaque or non-JSON outputs, the template must specify the mechanical checks available (for example existence plus a command verifier). File globbing, large binary artifacts, datasets outside Git, and references to remote object stores are outside the first proof unless specifically required by the Magic pipeline.
+File globbing, large binary artifacts, datasets outside Git, and references to remote object stores are outside the first proof unless specifically required by the Magic pipeline.
 
 ## Transition table (v0)
 

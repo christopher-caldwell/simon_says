@@ -1,1 +1,1 @@
-Produce the declared output.
+Produce the file described by the instructions.

@@ -397,6 +397,11 @@ fn check_parent(cwd: &Path, base: &str) -> Result<()> {
     Ok(())
 }
 
+enum Launch {
+    Args(Vec<PathBuf>),
+    Legacy(Box<crate::Snapshot>, PathBuf),
+}
+
 pub fn run(config_path: &Path) -> Result<Outcome> {
     let packet_path =
         PathBuf::from(std::env::var_os("SIMON_PACKET").context("SIMON_PACKET is not set")?);
@@ -446,11 +451,11 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         Ok(value) if value.get("simon_fanout").is_some() => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
-            struct Launch {
+            struct Settings {
                 simon_fanout: Input,
                 task: String,
             }
-            let launch: Launch =
+            let launch: Settings =
                 serde_json::from_value(value).context("invalid fan-out launch settings")?;
             ensure!(!launch.task.trim().is_empty(), "fan-out task is empty");
             task = launch.task;
@@ -505,7 +510,8 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         }
         ensure!(!scope(path)?.dir, "invalid child workflow path");
         let template = cwd.join(path);
-        let child = crate::Snapshot::create(&template)?;
+        // A parent frozen under the earlier contract keeps it for all of its children.
+        let child = crate::Snapshot::load(&template, snapshot.contract)?;
         ensure!(
             child.template.as_bytes() == crate::artifact::tracked_blob(&cwd, &base, path)?,
             "child workflow differs from checkpoint"
@@ -665,11 +671,14 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
             match status {
                 Status::Complete | Status::Stopped => None,
                 _ if RunStore::lock_is_held(&dir)? => None,
-                Status::Ready => Some(vec!["resume".into(), dir.clone()]),
+                Status::Ready => Some(Launch::Args(vec!["resume".into(), dir.clone()])),
                 s => return blocked(format!("child {} is {s:?} with no live controller. Inspect {} and recover it explicitly; nothing was relaunched", m.id, dir.display())),
             }
+        } else if snapshot.contract != Some(crate::CONTRACT) {
+            // `run` would apply the current contract, so initialize the frozen child here.
+            Some(Launch::Legacy(Box::new(expected.clone()), dir.clone()))
         } else {
-            Some(vec![
+            Some(Launch::Args(vec![
                 "run".into(),
                 child_template.clone(),
                 "--project".into(),
@@ -678,7 +687,7 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
                 dir.clone(),
                 "--context".into(),
                 ctx,
-            ])
+            ]))
         };
         launches.push(launch);
         kids.push(Running {
@@ -695,7 +704,25 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         if coordinator.cancel.requested() {
             break;
         }
-        if let Some(args) = launch {
+        let args = match launch {
+            Some(Launch::Args(args)) => Some(args),
+            Some(Launch::Legacy(frozen, dir)) => {
+                match crate::controller::initialize_snapshot(&frozen, &cwd, &dir) {
+                    Ok(()) => Some(vec!["resume".into(), dir]),
+                    // Collection reports this child; siblings keep running under supervision.
+                    Err(error) => {
+                        kid.exit = Some(format!("initialization failed: {error:#}"));
+                        fs::write(
+                            gdir.join("logs").join(format!("{}.log", kid.member)),
+                            format!("{error:#}\n"),
+                        )?;
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        if let Some(args) = args {
             kid.proc = Some(spawn(&exe, &cwd, &gdir, &kid.member, &args)?);
         }
     }
@@ -799,6 +826,16 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         }
         let report = rec.state.last_transition.and_then(|t| t.report);
         work.push((m, commit, changes, report));
+    }
+    // Ignored files may be present: check every write before the first one.
+    let writes = work
+        .iter()
+        .flat_map(|(_, _, changes, _)| changes.iter().map(|c| c.path.as_str()))
+        .chain([cfg.result_path.as_str()]);
+    if let Some(other) = crate::git::untracked_collision(&cwd, writes)? {
+        problems.push(format!(
+            "combining would overwrite {other}, which Git does not track; preserve it outside the checkout"
+        ));
     }
     if !problems.is_empty() {
         return blocked(format!("fan-out not combined: {}", problems.join("; ")));

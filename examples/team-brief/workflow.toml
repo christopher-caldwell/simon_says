@@ -2,7 +2,7 @@ schema_version = 1
 name = "team-brief"
 purpose = "Live paid run. Give Luna and Haiku a question or source text. Each worker takes a distinct angle. Simon combines their findings into a local Markdown report."
 start = "investigate"
-frozen_project_files = ["fanout.toml", "luna.toml", "haiku.toml", "plan.md", "worker.md", "instructions.md", "publish.py"]
+frozen_project_files = ["fanout.toml", "luna.toml", "haiku.toml", "plan.md", "worker.md", "instructions.md", "publish.py", "fanout-input.json"]
 
 [roles.planner]
 kind = "agent"
@@ -25,15 +25,9 @@ argv = ["python3", "-B", "publish.py"]
 [stages.investigate]
 worker = "team"
 instructions = "instructions.md"
-inputs = ["fanout-input.json"]
-protected_inputs = ["fanout-input.json"]
-outputs = ["fanout.json"]
 on_pass = "assemble"
 
 [stages.assemble]
 worker = "publish"
 instructions = "instructions.md"
-inputs = ["fanout.json"]
-protected_inputs = ["fanout.json"]
-outputs = ["research.md"]
 on_pass = "complete"

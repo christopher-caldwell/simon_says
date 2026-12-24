@@ -8,7 +8,8 @@
 | --- | --- |
 | Valid model-authored two-stage template | Loads, validates, snapshots, and executes without Rust changes |
 | Unknown stage/role/transition | Prelaunch validation failure |
-| Missing instruction/schema/profile | Prelaunch validation failure |
+| Missing instruction/profile | Prelaunch validation failure |
+| Removed `inputs`, `protected_inputs`, `outputs`, `output_schema` or continuation `schema` | Prelaunch rejection naming the field and its replacement; runs frozen earlier keep their checks |
 | Unreachable terminal or unsupported cycle | Prelaunch validation failure |
 | Invalid or escaping file path | Prelaunch validation failure |
 | Run directory inside source Git common directory | Reject before creating the run, even when the Git directory is separate from the source checkout |
@@ -16,8 +17,8 @@
 | Original run context modified or removed after initialization | All roles and retries receive the same frozen original task; the digest changes if stored context changes |
 | Approval required after review | Stop for explicit approval bound to a unique review ID, accepted commit and frozen digest; no later stage runs first |
 | Approval verification interrupted | Persist uncertain checking state; refuse replay until explicit recovery |
-| Declared JSON Schema violated | Mechanical gate fails; no Reviewer pass/next stage |
-| Protected prior-stage input altered | Deny direct action writes and reject changed blob or mode before review; ordinary inputs remain editable unless protected |
+| Empty report or malformed domain result | Reaches the configured command gate, which selects a declared route |
+| Frozen project file altered by a Worker | Reject the candidate before review |
 
 ## Execution
 
@@ -38,8 +39,37 @@
 | Reviewer wrong inspected commit | Fail closed; no stage advancement |
 | Invalid action ID/outcome/JSON | Fail closed with reset-required or equivalent mechanically safe stop |
 | Wrong Git HEAD, non-descendant commit, dirty candidate | Fail closed and retain last safe checkpoint |
-| Worker leaves an ignored file in its managed checkout | Reject the candidate before review; preserve the file for explicit reconciliation and never affect ignored files in the source checkout |
-| Required output omitted | Fail closed before review or transition |
+| Test run leaves an ignored cache | Run finishes, resumes and resets; the cache stays outside checkpoints and is not removed |
+| Reset would overwrite a file Git does not track | Refuse and leave the file in place |
+| Worker blocked or asking with unfinished work | Keep the work without accepting it; retry or answer continues from it |
+| Reviewer edits its checkout, then blocks or asks | Candidate unchanged; the edited review checkout is retained |
+| Reviewer passes or requests changes after editing its checkout | Verdict applies to the reviewed commit; edits kept, unaccepted, and survive cleanup. Moved review HEAD or altered candidate is refused |
+| Native question in an invalid envelope | One correction without repeating work; a changed action, question or report, or a wrong original ID, is refused |
+| Answer or revision while the parent controller runs | CLI says it is picked up; human `watch` shows new questions and request IDs |
+| Forged action ID or undeclared route | Cannot advance |
+| Four participants use the same filenames | Separate worktrees and sessions from one commit; next role receives four attributed reports, even if one imitates another's header |
+| A participant's initial action is rejected | Only it is retried, in a new worktree, within `max_attempts`; the others are not dispatched again |
+| Known failure after an answer or revision | Retry that assignment within its limit, keeping the thread, draft and revision history. Discard the rejected provider session |
+| Unfinished work changes frozen gate code | No continued Worker runs the changed code |
+| Participant asks several times and waits longer than its timeout across a restart | Thread, work and provider session kept; no attempt spent; others unaffected |
+| Participant is answered or revised while a sibling still runs | Only it restarts, before the sibling finishes |
+| Role process is ended by a signal | Evidence kept; explicit recovery; no automatic retry, including after parent resume |
+| Fresh-session discussion fallback | Packet keeps the previous stage's handoff, report, thread and run context |
+| Adoption with questions set on or off | Eligible Worker and Reviewer actions adopt; a tampered setting is refused |
+| Provider reports the session unknown before running | One disclosed fresh session; any other resume failure is not replayed |
+| Discuss a submitted report | Report, checkpoint and attempts unchanged |
+| Discuss an open question over several turns | Same request ID and question; state, unfinished work and attempts unchanged; the answering turn sees the exchanges |
+| Discussion of an open question changes files | Turn fails, question stays open |
+| Discuss a command role, asking or submitted | Refused; the command does not run again |
+| Clarification carries a report | Visible to the operator and returned with the answer |
+| Revise one participant | Only it runs again; the earlier report is retained |
+| Participant stage without `approval` | Advances once every participant has submitted |
+| `approval = "group"` | Held, without calls, until one approval of all current submissions; any revision makes it stale |
+| `approval = "individual"` | Reports approvable as they arrive; a revision needs a fresh approval for that participant only, even at the same commit |
+| Manual reset followed by a failure | Counts against the same per-participant limit as automatic retries |
+| Format correction does not finish | Uncertain; never replayed |
+| Controller lost after collected reports are published | `resume` completes from matching evidence and stops on conflicting evidence |
+| Controller lost during a participant stage | `resume` keeps completed participants and never replays an interrupted one |
 
 ## Recovery
 

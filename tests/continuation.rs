@@ -47,8 +47,6 @@ else:
     Path("collected.json").write_text(json.dumps({"trials": n, "context_seen": p["run_context"] is not None}) + "\n")
     out("complete", "collected")
 "#;
-const PREPARED_SCHEMA: &str = r#"{"type":"object","required":["trials"],"properties":{"trials":{"type":"integer","minimum":1}},"additionalProperties":false}"#;
-const COLLECTED_SCHEMA: &str = r#"{"type":"object","required":["trials","context_seen"],"properties":{"trials":{"type":"integer"},"context_seen":{"type":"boolean"}},"additionalProperties":false}"#;
 const CONTEXT: &str = "Original study question: which deck list wins?\n";
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -91,16 +89,11 @@ argv = ["python3", "act.py"]
 worker = "w"
 reviewer = "r"
 instructions = "inst.md"
-outputs = ["prepared.json"]
-output_schema = "prepared.schema.json"
 on_pass = "collect"
 approval_required = true
 max_review_cycles = 2
 [stages.collect]
 {collect_stage}instructions = "inst.md"
-inputs = ["prepared.json"]
-outputs = ["collected.json"]
-output_schema = "collected.schema.json"
 on_pass = "complete"
 "#
     )
@@ -125,9 +118,6 @@ worker = "w"
 reviewer = "r"
 unblocker = "u"
 instructions = "inst.md"
-inputs = ["prepared.json"]
-outputs = ["collected.json"]
-output_schema = "collected.schema.json"
 on_pass = "complete"
 approval_required = true
 max_review_cycles = 2
@@ -141,7 +131,6 @@ id = "prepared"
 source_stage = "prepare"
 target_stage = "collect"
 path = "prepared.json"
-schema = "prepared.schema.json"
 "#;
 
 struct Fx {
@@ -159,8 +148,6 @@ impl Fx {
         fs::create_dir(&repo).unwrap();
         fs::write(repo.join("act.py"), ACT).unwrap();
         fs::write(repo.join("inst.md"), "Do the stage.\n").unwrap();
-        fs::write(repo.join("prepared.schema.json"), PREPARED_SCHEMA).unwrap();
-        fs::write(repo.join("collected.schema.json"), COLLECTED_SCHEMA).unwrap();
         fs::write(repo.join("parent.toml"), parent_template(collect)).unwrap();
         git(&repo, &["init", "-q"]);
         git(&repo, &["config", "user.name", "Fixture"]);
@@ -188,8 +175,6 @@ impl Fx {
         let revised = tmp.path().join("revised");
         fs::create_dir(&revised).unwrap();
         fs::write(revised.join("inst.md"), "Do the revised stage.\n").unwrap();
-        fs::write(revised.join("prepared.schema.json"), PREPARED_SCHEMA).unwrap();
-        fs::write(revised.join("collected.schema.json"), COLLECTED_SCHEMA).unwrap();
         let template_path = revised.join("successor.toml");
         let fx = Self {
             _tmp: tmp,
@@ -569,25 +554,16 @@ fn contract_and_compatibility_failures_are_rejected() {
         &CONTRACT.replace("source_stage = \"prepare\"", "source_stage = \"collect\""),
     );
     assert!(err(request(&fx)).contains("produced by stage"));
-    // The evidence path is not a declared output of the parent's source stage.
+    // The evidence path must be a frozen project file.
     fx.template(
         "ok",
         &CONTRACT.replace("path = \"prepared.json\"", "path = \"input.json\""),
     );
     assert!(err(request(&fx)).contains("input.json"));
-    // Incompatible schema: the contract's schema differs from the parent's output schema.
-    fx.template("ok", CONTRACT);
-    fs::write(
-        fx.revised.join("prepared.schema.json"),
-        r#"{"type":"object"}"#,
-    )
-    .unwrap();
-    assert!(err(request(&fx)).contains("incompatible"));
-    fs::write(fx.revised.join("prepared.schema.json"), PREPARED_SCHEMA).unwrap();
     // Structural contract errors are caught when the workflow is loaded.
     for (contract, message) in [
         (CONTRACT.replace("target_stage = \"collect\"", "target_stage = \"missing\""), "target_stage"),
-        (format!("{CONTRACT}[[continuation.reuse]]\nid = \"prepared\"\nsource_stage = \"prepare\"\ntarget_stage = \"collect\"\npath = \"other.json\"\nschema = \"prepared.schema.json\"\n"), "unique"),
+        (format!("{CONTRACT}[[continuation.reuse]]\nid = \"prepared\"\nsource_stage = \"prepare\"\ntarget_stage = \"collect\"\npath = \"other.json\"\n"), "unique"),
         (CONTRACT.replace("path = \"prepared.json\"", "path = \"../prepared.json\""), "confined"),
     ] {
         fx.template("ok", &contract);
@@ -608,102 +584,6 @@ fn contract_and_compatibility_failures_are_rejected() {
     ));
     assert!(message.contains("continue create"), "{message}");
     assert!(!fx.run_dir("plain").exists());
-}
-
-/// Commit a different tracked prepared.json on top of the accepted checkpoint and point the
-/// parent's recorded state at it, simulating altered evidence behind an "accepted" record.
-fn forge_checkpoint(fx: &Fx, content: &str) -> String {
-    let blob = {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(&fx.repo)
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(content.as_bytes())
-            .unwrap();
-        String::from_utf8(child.wait_with_output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    let index = fx._tmp.path().join("forge-index");
-    let run = |args: &[&str]| {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&fx.repo)
-            .env("GIT_INDEX_FILE", &index)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    run(&["read-tree", &fx.checkpoint]);
-    run(&[
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        &format!("100644,{blob},prepared.json"),
-    ]);
-    let tree = run(&["write-tree"]);
-    let commit = run(&[
-        "-c",
-        "user.name=F",
-        "-c",
-        "user.email=f@example.invalid",
-        "commit-tree",
-        &tree,
-        "-p",
-        &fx.checkpoint,
-        "-m",
-        "forged",
-    ]);
-    let store = RunStore::open(&fx.parent).unwrap();
-    let (mut record, _) = store.load().unwrap();
-    record.state.accepted_commit = commit.clone();
-    record
-        .state
-        .last_transition
-        .as_mut()
-        .unwrap()
-        .reviewed_commit = commit.clone();
-    for approval in &mut record.state.approvals {
-        approval.commit = commit.clone();
-    }
-    store.save(&record).unwrap();
-    commit
-}
-
-#[test]
-fn evidence_that_violates_the_frozen_schema_is_rejected() {
-    let _guard = serial();
-    let fx = Fx::new("fail");
-    let ev = ids();
-    let forged = forge_checkpoint(&fx, "{\"trials\": \"many\"}\n");
-    let request = Request {
-        checkpoint: &forged,
-        ..fx.request(&ev, "fix")
-    };
-    let message = err(continuation::preview(&request));
-    assert!(message.contains("violates schema"), "{message}");
-    let forged = forge_checkpoint(&fx, "not json");
-    let request = Request {
-        checkpoint: &forged,
-        ..fx.request(&ev, "fix")
-    };
-    assert!(err(continuation::preview(&request)).contains("not JSON"));
 }
 
 #[test]
@@ -1123,17 +1003,12 @@ fn preview_binds_parent_location_next_action_and_later_actions() {
 fn the_full_declared_evidence_set_and_a_start_stage_binding_are_required() {
     let _guard = serial();
     let fx = Fx::new("fail");
-    let second = "[[continuation.reuse]]\nid = \"other\"\nsource_stage = \"prepare\"\ntarget_stage = \"collect\"\npath = \"other.json\"\nschema = \"prepared.schema.json\"\n";
+    let second = "[[continuation.reuse]]\nid = \"other\"\nsource_stage = \"prepare\"\ntarget_stage = \"collect\"\npath = \"other.json\"\n";
     let template = fx.revised.join("successor.toml");
-    let two = successor_template("", &format!("{CONTRACT}{second}"))
-        .replace(
-            "frozen_project_files = [\"prepared.json\"]",
-            "frozen_project_files = [\"prepared.json\", \"other.json\"]",
-        )
-        .replace(
-            "inputs = [\"prepared.json\"]",
-            "inputs = [\"prepared.json\", \"other.json\"]",
-        );
+    let two = successor_template("", &format!("{CONTRACT}{second}")).replace(
+        "frozen_project_files = [\"prepared.json\"]",
+        "frozen_project_files = [\"prepared.json\", \"other.json\"]",
+    );
     fs::write(&template, two).unwrap();
     for partial in [
         vec!["prepared".to_string()],

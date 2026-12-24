@@ -31,13 +31,14 @@ Limits: macOS, same user. Confirmation covers only the action's process group. D
 | Recorded state | What to do |
 | --- | --- |
 | `ready` | Run `simon-says resume RUN_DIR` to continue from the recorded checkpoint. |
-| `preparing` or `running` after an interruption or failure | Inspect the action and reconcile its effects before choosing reset or adoption. Simon refuses to replay uncertain work on `resume`. |
+| `preparing` or `running` after an interruption or failure | Inspect the action and reconcile its effects before choosing reset or adoption. Simon refuses to replay uncertain work on `resume`. A role process ended by a signal is in this state, including inside a participant stage. |
 | `stopped` | Read the stop reason. Reset can requeue some stops, such as an exhausted review cycle. The workflow transition limit and a stage `max_attempts` budget still apply after reset: both stop reasons are final for the run. |
 | `initializing` | Use `recover-init` to reconcile the recorded checkout reservation. See the instructions below if checkout creation may have started. |
+| `awaiting_participants` | Answer questions, or read `submissions` and record any required `approve-submissions`; then `resume`. |
 | `awaiting_approval` | Inspect the candidate and use `approve` with the exact pending approval ID, accepted commit, and snapshot digest. |
 | `approval_checking` after an interruption | Reconcile the interrupted check. Reset returns the run to `awaiting_approval` so you can approve again. |
 | `adoption_checking` after an interruption | Reconcile the interrupted check before retrying the adoption command with `--reconcile-check`. |
-| `complete` | Read the outputs in `worktree/`. Use `cleanup-reviews` if you want to remove completed, clean review worktrees. |
+| `complete` | Read the outputs in `worktree/`. Use `cleanup-reviews` if you want to remove completed, clean review worktrees. A review checkout with edits from a `blocked` or `clarify`, or tracked or nonignored edits from a `pass` or `changes_required`, is kept. Otherwise cleanup refuses a checkout with ignored files until you preserve or remove them. |
 
 ## Continue in a linked successor run
 
@@ -45,7 +46,7 @@ When the stopped run's workflow needs a new stage or repair path, `simon-says co
 
 ## Review, blockers, and response failures
 
-A completing Worker advances after Simon checks its checkpoint and declared outputs. If the stage has a Reviewer, that Reviewer inspects the exact candidate first. A `changes_required` result sends the review report back to the Worker in the same stage. The stage's `max_review_cycles` limits this loop.
+A completing Worker advances after Simon checks its checkpoint. If the stage has a Reviewer, that Reviewer inspects the exact candidate first. A `changes_required` result sends the review report back to the Worker in the same stage. The stage's `max_review_cycles` limits this loop.
 
 A valid `blocked` result can send the problem to the configured Unblocker. The Unblocker can return `retry` to requeue the original gate once. If that gate blocks again on the retry, or the stage has no Unblocker, the run stops.
 
@@ -53,19 +54,19 @@ Provider failures and invalid responses leave the action uncertain. For a Worker
 
 ## Reset an action
 
-Confirm the previous processes and their descendants have exited. Reconcile any external effects, such as API calls or database writes. Preserve any tracked edits you need before resetting.
+Confirm the previous processes and their descendants have exited. Reconcile any external effects, such as API calls or database writes. Preserve any tracked edits you need, including unfinished work kept from a blocked action, before resetting.
 
 ```sh
 simon-says reset RUN_DIR --acknowledge-external-effects
 simon-says status RUN_DIR
 ```
 
-Reset verifies the managed Worker checkout and restores its recorded Git checkpoint, discarding tracked changes there. It refuses to proceed if the checkout contains untracked or ignored files. After reset, run `resume` if the state is `ready`. Use `approve` for `awaiting_approval`.
+Reset verifies the managed Worker checkout and restores its recorded Git checkpoint, discarding tracked changes there. Ignored files stay. It refuses if nonignored untracked files are present, or if the restore would overwrite a file Git does not track. After reset, run `resume` if the state is `ready`. Use `approve` for `awaiting_approval`.
 
 ## Recover a checkout or recorded result
 
 - A recorded initialization reservation can continue with `simon-says recover-init RUN_DIR`. If creation may have started, confirm processes exited, reconcile external effects, and add `--acknowledge-external-effects`. Use `--adopt-existing` for a verifiable checkout or `--retry-create` when the target is absent and unregistered. Unidentifiable and legacy checkouts may require manual reconciliation.
-- `adopt-worker` can recover certain recorded successful Worker actions, including runs that stopped because the checkout contained ignored files. [Worker adoption](../implementation/authoring-guide.md#adopt-a-completed-worker)
+- `adopt-worker` can recover certain recorded successful Worker actions, including older runs that stopped because the checkout contained ignored files. [Worker adoption](../implementation/authoring-guide.md#adopt-a-completed-worker)
 - `adopt-reviewer` can recover a legacy Reviewer that was rejected for echoing its exact candidate. [Reviewer adoption](../implementation/authoring-guide.md#adopt-a-legacy-reviewer)
 - To continue after a review approval, use `simon-says approve RUN_DIR --expected-approval ID --expected-commit COMMIT --expected-digest DIGEST`. The values come from `state.pending_approval.approval_id`, `state.pending_approval.commit` and `snapshot_digest` in `status`. Approving continues the frozen route.
 - `simon-says cleanup-reviews RUN_DIR --acknowledge-processes-exited` removes clean, verified review worktrees from a completed run. The action records and Worker checkout remain available.

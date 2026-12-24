@@ -3,13 +3,7 @@ use std::{fs, path::Path};
 
 fn template() -> (tempfile::TempDir, String) {
     let root = tempfile::tempdir().unwrap();
-    for name in [
-        "reviewer.md",
-        "unblocker.md",
-        "validate.md",
-        "report.md",
-        "report.schema.json",
-    ] {
+    for name in ["reviewer.md", "unblocker.md", "validate.md", "report.md"] {
         fs::copy(
             Path::new("examples/basic").join(name),
             root.path().join(name),

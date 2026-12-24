@@ -198,6 +198,13 @@ pub fn run(path: &Path) -> Result<String> {
         .join(&scenario.workflow);
     // The same loader and validator that `validate`, `freeze` and `run` use.
     let snapshot = Snapshot::create(&template)?;
+    ensure!(
+        toml::from_str::<Workflow>(&snapshot.template)?
+            .stages
+            .values()
+            .all(|s| s.participants.is_empty()),
+        "scenarios do not simulate participant stages"
+    );
     let workflow: Workflow = toml::from_str(&snapshot.template)?;
     let mut state = State::new(&workflow, "sim-baseline".into());
     let mut trace = format!(
@@ -418,7 +425,12 @@ pub fn preflight_report(workflow: &Workflow) -> String {
             "reviewer"
         };
         let _ = writeln!(out, "stage {stage_name}");
-        let _ = writeln!(out, "  worker: {} ({})", stage.worker, kind(&stage.worker));
+        if stage.participants.is_empty() {
+            let _ = writeln!(out, "  worker: {} ({})", stage.worker, kind(&stage.worker));
+        }
+        for (id, role) in &stage.participants {
+            let _ = writeln!(out, "  participant {id}: {role} ({})", kind(role));
+        }
         if stage.reviewer.is_empty() {
             let _ = writeln!(
                 out,
@@ -448,14 +460,15 @@ pub fn preflight_report(workflow: &Workflow) -> String {
         for (label, to) in &stage.routes {
             let _ = writeln!(out, "  route {label} -> {to}");
         }
-        let _ = writeln!(
-            out,
-            "  approval_required: {}; inputs {}, protected {}, outputs {}",
-            stage.approval_required,
-            stage.inputs.len(),
-            stage.protected_inputs.len(),
-            stage.outputs.len()
-        );
+        let _ = writeln!(out, "  approval_required: {}", stage.approval_required,);
+        if !stage.participants.is_empty() {
+            let approval = match stage.approval {
+                None => "none (advances when all have submitted)",
+                Some(crate::SubmissionApproval::Group) => "group",
+                Some(crate::SubmissionApproval::Individual) => "individual",
+            };
+            let _ = writeln!(out, "  submission approval: {approval}");
+        }
     }
     out
 }

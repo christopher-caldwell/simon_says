@@ -74,18 +74,40 @@ fn completed_review_worktrees_are_removed_without_touching_source_or_evidence() 
     assert_eq!(cleanup_reviews(&run).unwrap(), 0);
 }
 #[test]
-fn refuses_dirty_or_ignored_review_without_removing_any_worktree() {
+fn keeps_an_edited_passing_review_and_removes_the_clean_one() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (_tmp, repo, run) = setup();
     complete(&repo, &run);
-    fs::write(run.join("reviews/action-3/worktree/ignored.tmp"), "keep").unwrap();
+    fs::write(run.join("reviews/action-1/worktree/input.json"), "changed").unwrap();
+    assert_eq!(cleanup_reviews(&run).unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(run.join("reviews/action-1/worktree/input.json")).unwrap(),
+        "changed"
+    );
+    assert!(!run.join("reviews/action-3/worktree").exists());
+}
+#[test]
+fn refuses_a_review_with_a_moved_head_without_removing_any_worktree() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, repo, run) = setup();
+    complete(&repo, &run);
+    git(
+        &run.join("reviews/action-1/worktree"),
+        &["checkout", "-q", "HEAD~1"],
+    );
     assert!(cleanup_reviews(&run).is_err());
     assert!(run.join("reviews/action-1/worktree").exists());
-    assert!(run.join("reviews/action-3/worktree/ignored.tmp").exists());
-    fs::remove_file(run.join("reviews/action-3/worktree/ignored.tmp")).unwrap();
-    fs::write(run.join("reviews/action-1/worktree/input.json"), "changed").unwrap();
+    assert!(run.join("reviews/action-3/worktree").exists());
+}
+#[test]
+fn refuses_to_remove_review_checkouts_holding_ignored_data() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, repo, run) = setup();
+    complete(&repo, &run);
+    fs::write(run.join("reviews/action-3/worktree/ignored.tmp"), "cache").unwrap();
     assert!(cleanup_reviews(&run).is_err());
-    assert!(run.join("reviews/action-1/worktree/input.json").exists());
+    assert!(run.join("reviews/action-3/worktree/ignored.tmp").exists());
+    assert!(run.join("reviews/action-1/worktree").exists());
 }
 #[test]
 fn refuses_cleanup_for_incomplete_run() {

@@ -268,12 +268,18 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
     let max_attempts = RunStore::read_verified(&root)
         .ok()
         .and_then(|(_, snapshot)| toml::from_str::<crate::Workflow>(&snapshot.template).ok())
-        .and_then(|w| w.stages.get(&state.stage).and_then(|s| s.max_attempts));
+        .and_then(|w| {
+            // A participant stage's limit is per participant, not for this run's dispatches.
+            let stage = w.stages.get(&state.stage)?;
+            stage.max_attempts.filter(|_| stage.participants.is_empty())
+        });
     let agent_fixtures = RunStore::read_verified(&root)
         .ok()
         .and_then(|(_, snapshot)| crate::fixtures::summary(&snapshot, &root.join("actions")));
+    let participants = participant_runs(&root);
     Ok(json!({
         "schema": 1,
+        "participants": participants,
         "continuation": continuation,
         "agent_fixtures": agent_fixtures,
         "observed_at_unix": now(),
@@ -306,14 +312,51 @@ pub fn collect(run_dir: &Path) -> Result<Value> {
     }))
 }
 
+/// Each participant attempt's own run directory and recorded status.
+fn participant_runs(root: &Path) -> Vec<Value> {
+    let children = |dir: &Path| {
+        let mut paths: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        paths.sort();
+        paths
+    };
+    children(&root.join(crate::participants::DIR))
+        .iter()
+        .flat_map(|visit| children(visit))
+        .map(|dir| {
+            let record = RunStore::read_status(&dir).ok();
+            json!({"run_dir": dir, "status": record.as_ref().map(|r| r.state.status),
+                   "revision": record.as_ref().map(|r| r.state.prior_submissions.len() + 1),
+                   "session_fallback": record.as_ref().and_then(|r| r.state.session_fallback.clone()),
+                   "pending_clarification": record.as_ref().and_then(|r| r.state.pending_clarification.clone()),
+                   "stop_reason": record.and_then(|r| r.state.stop_reason)})
+        })
+        .collect()
+}
+
 /// Allowed operator actions for the recorded state. Recorded state is never treated as proof
 /// of process health or semantic success.
 pub fn next_steps(record: &RunRecord, root: &Path, failed: bool) -> Vec<String> {
     let r = root.display();
     let s = &record.state;
     let id = s.action_id.as_deref().unwrap_or("?");
+    let in_participants = s.action_id.is_some()
+        && fs::read(root.join("actions").join(id).join("packet.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|p| p["participants"].is_array());
     match s.status {
+        Status::Running if in_participants => vec![
+            format!("Participants run separately (listed as participant runs). If a controller is executing, wait (simon-says watch {r}) or simon-says cancel {r} --expected-action {id}"),
+            format!("If no controller is running, simon-says resume {r} keeps completed participants and reports any that need their own recovery"),
+        ],
         Status::Ready => vec![format!("simon-says resume {r}")],
+        Status::AwaitingParticipants => vec![format!("Answer a participant's question with simon-says answer {r} --request ID --stdin, discuss an open question or submitted report with simon-says discuss {r} --participant ID, or revise a submitted report; read submissions with simon-says submissions {r} and record any required approval with simon-says approve-submissions; then simon-says resume {r}")],
         Status::Preparing | Status::Running if failed => vec![
             format!("A failure is recorded for {id} (see its failure.json); the action is uncertain and nothing further is dispatched. Confirm its processes and descendants exited and reconcile external effects, then simon-says reset {r} --acknowledge-external-effects"),
         ],
@@ -340,7 +383,14 @@ pub fn next_steps(record: &RunRecord, root: &Path, failed: bool) -> Vec<String> 
             None => vec!["Approval state is missing its pending identity; inspect state.json".into()],
         },
         Status::AwaitingClarification => match &s.pending_clarification {
-            Some(p) => vec![format!("Answer the question from {} with: printf '%s' \"$ANSWER\" | simon-says answer {r} --request {} --stdin ; then simon-says resume {r}", p.role, p.request_id)],
+            Some(p) => {
+                let mut steps = vec![format!("Answer the question from {} with: printf '%s' \"$ANSWER\" | simon-says answer {r} --request {} --stdin ; then simon-says resume {r}", p.role, p.request_id)];
+                if !p.report.is_empty() {
+                    steps.push(format!("Its report with the question (full text in simon-says status {r}): {}", excerpt(&p.report)));
+                }
+                steps.push(format!("An agent role can discuss the open question first: simon-says discuss {r} --stdin"));
+                steps
+            }
             None => vec!["Clarification state is missing its pending question; inspect state.json".into()],
         },
         Status::ApprovalChecking => vec![format!("An approval check is recorded as in progress. If no approve command is still running it was interrupted: reconcile, then simon-says reset {r} --acknowledge-external-effects to return to awaiting_approval")],
@@ -510,6 +560,30 @@ pub fn render(view: &Value) -> String {
             ));
         }
     }
+    for p in view["participants"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "participant run: {} status={} revision={}\n",
+            opt(&p["run_dir"]),
+            opt(&p["status"]),
+            p["revision"]
+                .as_u64()
+                .map_or_else(|| "-".into(), |n| n.to_string())
+        ));
+        let q = &p["pending_clarification"];
+        if q.is_object() {
+            out.push_str(&format!(
+                "  question (request {}): {}\n",
+                opt(&q["request_id"]),
+                excerpt(&opt(&q["question"])).replace('\n', " ")
+            ));
+            if let Some(report) = q["report"].as_str() {
+                out.push_str(&format!(
+                    "  its report: {}\n",
+                    excerpt(report).replace('\n', " ")
+                ));
+            }
+        }
+    }
     out.push_str(&format!(
         "actions ({} total{}):\n",
         view["actions_total"],
@@ -532,6 +606,7 @@ pub fn render(view: &Value) -> String {
 fn fingerprint(view: &Value) -> String {
     let cur = &view["current_action"];
     json!([
+        view["participants"],
         view["state"],
         view["actions_total"],
         view["history"]["transitions_in_log"],
@@ -543,6 +618,21 @@ fn fingerprint(view: &Value) -> String {
         cur["cancel_outcome"],
     ])
     .to_string()
+}
+/// Pending questions of this run and its participants: (request ID, role, question).
+fn questions(view: &Value) -> Vec<(String, String, String)> {
+    std::iter::once(&view["state"])
+        .chain(view["participants"].as_array().into_iter().flatten())
+        .map(|p| &p["pending_clarification"])
+        .filter(|q| q.is_object())
+        .map(|q| {
+            (
+                opt(&q["request_id"]),
+                opt(&q["role"]),
+                excerpt(&opt(&q["question"])).replace('\n', " "),
+            )
+        })
+        .collect()
 }
 fn finished(view: &Value) -> bool {
     // A recorded failure leaves state running/preparing but nothing will advance it.
@@ -557,6 +647,7 @@ fn finished(view: &Value) -> bool {
                     | "stopped"
                     | "awaiting_approval"
                     | "awaiting_clarification"
+                    | "awaiting_participants"
                     | "approval_checking"
                     | "adoption_checking"
                     | "initializing"
@@ -575,6 +666,7 @@ pub fn watch(
 ) -> Result<()> {
     let start = Instant::now();
     let mut last = String::new();
+    let mut asked = std::collections::HashSet::new();
     loop {
         let view = collect(run_dir)?;
         let print = fingerprint(&view);
@@ -583,6 +675,10 @@ pub fn watch(
                 writeln!(out, "{}", serde_json::to_string(&view)?)?;
             } else if last.is_empty() {
                 write!(out, "{}", render(&view))?;
+                for (id, role, question) in questions(&view) {
+                    writeln!(out, "question from {role} (request {id}): {question}")?;
+                    asked.insert(id);
+                }
             } else {
                 let s = &view["state"];
                 writeln!(
@@ -595,6 +691,19 @@ pub fn watch(
                     opt(&s["action_id"]),
                     s["stage_transitions"]
                 )?;
+                for p in view["participants"].as_array().into_iter().flatten() {
+                    writeln!(
+                        out,
+                        "  participant run: {} status={}",
+                        opt(&p["run_dir"]),
+                        opt(&p["status"])
+                    )?;
+                }
+                for (id, role, question) in questions(&view) {
+                    if asked.insert(id.clone()) {
+                        writeln!(out, "  question from {role} (request {id}): {question}")?;
+                    }
+                }
                 if let Some(a) = view["actions"].as_array().and_then(|l| l.last()) {
                     let mut text = String::new();
                     render_action(a, &mut text);

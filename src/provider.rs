@@ -200,16 +200,12 @@ pub fn prepare_with_session(
     }
     if let Some(id) = session_in {
         ensure!(
-            gate == Gate::Worker
-                && role.resume_worker_session
-                && role.kind == "agent"
-                && role.adapter.as_deref() == Some("codex"),
-            "session continuation is permitted only for opted-in Codex Workers"
+            gate == Gate::Worker && role.kind == "agent",
+            "session continuation is permitted only for agent Workers"
         );
-        let parsed = uuid::Uuid::parse_str(id).context("invalid Codex session identity")?;
         ensure!(
-            parsed.to_string() == id,
-            "Codex session identity must be a canonical UUID"
+            canonical_session(id),
+            "session identity must be a canonical UUID"
         );
     }
     ensure!(
@@ -286,6 +282,9 @@ pub fn prepare_with_session(
                         "--output-format".into(),
                         "stream-json".into(),
                     ]);
+                    if let Some(id) = session_in {
+                        argv.extend(["--resume".into(), id.to_owned()]);
+                    }
                     if let Some(model) = &role.model {
                         argv.extend(["--model".into(), model.clone()]);
                     }
@@ -789,6 +788,17 @@ pub fn invoke_cancellable(
         "action stdout exceeded the 64 MiB limit; action is uncertain"
     );
     let text = String::from_utf8(bytes).context("provider stdout is not UTF-8")?;
+    if let Some(id) = &plan.session_in {
+        if status.code().is_some_and(|code| code != 0)
+            && session_missing(&plan.adapter, id, &text, &action_dir.join("stderr.txt"))
+        {
+            return Err(SessionUnavailable(format!(
+                "{} reported that session {id} no longer exists",
+                plan.adapter
+            ))
+            .into());
+        }
+    }
     if plan.adapter != "command" {
         ensure!(
             native_valid_framing(&text, &plan.adapter),
@@ -817,6 +827,37 @@ pub fn invoke_cancellable(
         response,
         session_id,
     })
+}
+
+pub(crate) fn canonical_session(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
+}
+/// A resume that the provider refused before running anything. This is the only resume
+/// failure after which a fresh invocation is safe.
+#[derive(Debug)]
+pub struct SessionUnavailable(pub String);
+impl std::fmt::Display for SessionUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for SessionUnavailable {}
+/// Match exactly what each CLI reports for an unknown session (observed with codex-cli
+/// 0.172.0 and Claude Code 2.1.355). Any other failure stays uncertain.
+fn session_missing(adapter: &str, id: &str, stdout: &str, stderr: &Path) -> bool {
+    match adapter {
+        "codex" => {
+            stdout.trim().is_empty()
+                && fs::read_to_string(stderr)
+                    .is_ok_and(|e| e.contains(&format!("no rollout found for thread id {id}")))
+        }
+        "claude" => serde_json::from_str::<Value>(stdout.trim()).is_ok_and(|v| {
+            v["type"] == "result"
+                && v["num_turns"] == 0
+                && v["startup_failure_reason"] == "resume_target_not_found"
+        }),
+        _ => false,
+    }
 }
 
 fn native_valid_framing(stdout: &str, adapter: &str) -> bool {

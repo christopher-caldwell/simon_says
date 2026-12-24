@@ -3,13 +3,7 @@ use std::{fs, path::Path};
 
 fn setup() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
-    for file in [
-        "reviewer.md",
-        "unblocker.md",
-        "validate.md",
-        "report.md",
-        "report.schema.json",
-    ] {
+    for file in ["reviewer.md", "unblocker.md", "validate.md", "report.md"] {
         fs::copy(
             Path::new("examples/basic").join(file),
             dir.path().join(file),
@@ -25,7 +19,7 @@ fn setup() -> (tempfile::TempDir, String) {
 fn valid_two_stage_template() {
     let (d, t) = setup();
     let (_, refs) = Workflow::parse_and_validate(&t, d.path()).unwrap();
-    assert_eq!(refs.len(), 5);
+    assert_eq!(refs.len(), 4);
 }
 #[test]
 fn validates_bounded_named_routes_and_rejects_invalid_graphs() {
@@ -95,7 +89,8 @@ fn rejects_cycles_unreachable_stages_and_escaping_paths() {
         t.replace("on_pass = \"complete\"", "on_pass = \"validate\""),
         t.replace("on_pass = \"report\"", "on_pass = \"complete\""),
         t.replace("validate.md", "../validate.md"),
-        t.replace("data/input.json", "/tmp/input.json"),
+        t.replace("validate.md", "/tmp/validate.md"),
+        t.replace("validate.md", ".git/config"),
     ] {
         assert!(Workflow::parse_and_validate(&bad, d.path()).is_err());
     }
@@ -106,8 +101,6 @@ fn rejects_missing_or_invalid_authority() {
     fs::remove_file(d.path().join("report.md")).unwrap();
     assert!(Workflow::parse_and_validate(&t, d.path()).is_err());
     fs::write(d.path().join("report.md"), "report").unwrap();
-    fs::write(d.path().join("report.schema.json"), "not json").unwrap();
-    assert!(Workflow::parse_and_validate(&t, d.path()).is_err());
 }
 #[cfg(unix)]
 #[test]
@@ -141,32 +134,39 @@ fn snapshot_never_overwrites_existing_file() {
     simon_says::load_snapshot(&out).unwrap();
 }
 #[test]
-fn rejects_invalid_schemas_external_refs_and_git_paths() {
+fn removed_output_judgments_are_rejected_with_a_migration_hint() {
     let (d, t) = setup();
-    fs::write(d.path().join("report.schema.json"), r#"{"type":123}"#).unwrap();
-    assert!(Workflow::parse_and_validate(&t, d.path()).is_err());
-    fs::write(
-        d.path().join("report.schema.json"),
-        r##"{"$ref":"other.json#/x"}"##,
-    )
-    .unwrap();
-    assert!(Workflow::parse_and_validate(&t, d.path()).is_err());
-    fs::write(d.path().join("report.schema.json"), "{}").unwrap();
-    assert!(
-        Workflow::parse_and_validate(&t.replace("data/input.json", ".git/config"), d.path())
-            .is_err()
-    );
-}
-#[test]
-fn rejects_unsupported_schema_drafts_and_unresolved_references() {
-    let (d, t) = setup();
-    for schema in [
-        r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","prefixItems":[{"type":"integer"}]}"#,
-        r##"{"$ref":"#/missing"}"##,
+    for field in [
+        "inputs = [\"a.json\"]",
+        "protected_inputs = [\"a.json\"]",
+        "outputs = [\"a.json\"]",
+        "output_schema = \"a.schema.json\"",
     ] {
-        fs::write(d.path().join("report.schema.json"), schema).unwrap();
-        assert!(Workflow::parse_and_validate(&t, d.path()).is_err());
+        let bad = t.replacen(
+            "on_pass = \"complete\"",
+            &format!("on_pass = \"complete\"\n{field}"),
+            1,
+        );
+        let error = Workflow::parse_and_validate(&bad, d.path()).unwrap_err();
+        let name = field.split(' ').next().unwrap();
+        assert!(
+            format!("{error:#}").contains(&format!("{name} was removed")),
+            "{error:#}"
+        );
     }
+    let contract = format!(
+        "{}\n[continuation]\nparent_workflow = \"parent\"\n[[continuation.reuse]]\nid = \"a\"\nsource_stage = \"prepare\"\ntarget_stage = \"validate\"\npath = \"a.json\"\nschema = \"a.schema.json\"\n",
+        t.replacen(
+            "schema_version = 1",
+            "schema_version = 1\nfrozen_project_files = [\"a.json\"]",
+            1
+        )
+    );
+    let error = Workflow::parse_and_validate(&contract, d.path()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("schema was removed"),
+        "{error:#}"
+    );
 }
 #[cfg(unix)]
 #[test]
@@ -232,13 +232,9 @@ fn rejects_symlinked_run_context() {
         .is_err());
 }
 #[test]
-fn frozen_project_paths_cannot_escape_duplicate_or_be_outputs() {
+fn frozen_project_paths_cannot_escape_or_duplicate() {
     let (d, t) = setup();
-    for values in [
-        "[\"../unsafe\"]",
-        "[\"x\",\"x\"]",
-        "[\"reports/validation.json\"]",
-    ] {
+    for values in ["[\"../unsafe\"]", "[\"x\",\"x\"]"] {
         let bad = t.replacen(
             "schema_version = 1",
             &format!("schema_version = 1\nfrozen_project_files = {values}"),
@@ -321,7 +317,10 @@ fn csv_model_workflow_is_valid_and_has_three_authored_roles() {
 #[test]
 fn direct_handoff_cannot_request_a_missing_review() {
     let root = Path::new("examples/model-dispatch");
-    let template = fs::read_to_string(root.join("workflow.toml")).unwrap();
+    let template = fs::read_to_string(root.join("workflow.toml"))
+        .unwrap()
+        .replace("reviewer = \"gate\"\nmax_review_cycles = 2\n", "")
+        .replace("route_selector = \"worker\"\n", "");
     Workflow::parse_and_validate(&template, root).unwrap();
     for option in [
         "route_selector = \"reviewer\"",
