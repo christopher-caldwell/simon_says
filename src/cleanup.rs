@@ -176,6 +176,7 @@ pub fn cleanup_reviews(run_dir: &Path) -> Result<usize> {
             checked.git_dir == review.git_dir
                 && checked.baseline == review.baseline
                 && checked.git_identity == review.git_identity
+                && checked.registration_id == review.registration_id
                 && checked.checkout_identity == review.checkout_identity
                 && checked.source_identity == review.source_identity
                 && checked.common_identity == review.common_identity,

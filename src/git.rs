@@ -21,6 +21,9 @@ pub struct Worktree {
     /// Persisted linked-worktree admin directory identity. Legacy records lack this.
     #[serde(default)]
     pub git_identity: Option<WorktreeIdentity>,
+    /// Directory inodes can be recycled as soon as Git removes a worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<String>,
     #[serde(default)]
     pub checkout_identity: Option<WorktreeIdentity>,
     #[serde(default)]
@@ -582,7 +585,8 @@ impl Worktree {
             &source,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?))?;
-        Ok(Self {
+        let mut worktree = Self {
+            registration_id: None,
             git_identity: Some(WorktreeIdentity::capture(&git_dir)?),
             checkout_identity: Some(WorktreeIdentity::capture(&path)?),
             source_identity: Some(WorktreeIdentity::capture(&source)?),
@@ -592,7 +596,12 @@ impl Worktree {
             path,
             git_dir,
             baseline,
-        })
+        };
+        worktree.verify_owned()?;
+        let id = uuid::Uuid::new_v4();
+        fs::File::create_new(worktree.git_dir.join(format!("simon-{id}")))?.sync_all()?;
+        worktree.registration_id = Some(id.to_string());
+        Ok(worktree)
     }
     /// Create `run_dir/worktree` from a clean checkout, without changing it.
     /// The run directory must already exist, be outside the source tree, and
@@ -625,7 +634,6 @@ impl Worktree {
             &["rev-parse", "--absolute-git-dir"],
         )?))?;
         let worktree = Self::record(source, run_dir, path, git_dir, baseline.to_owned())?;
-        worktree.verify_owned()?;
         worktree.verify_candidate(baseline, baseline)?;
         Ok(worktree)
     }
@@ -693,6 +701,14 @@ impl Worktree {
             &WorktreeIdentity::capture(&actual_git_dir)? == recorded_identity,
             "worktree admin-directory identity changed"
         );
+        if let Some(id) = &self.registration_id {
+            let id = uuid::Uuid::parse_str(id).context("invalid worktree registration ID")?;
+            let marker = actual_git_dir.join(format!("simon-{id}"));
+            ensure!(
+                fs::symlink_metadata(marker).is_ok_and(|m| m.is_file()),
+                "worktree registration changed or its ownership marker is missing"
+            );
+        }
         let source_common = canonical(Path::new(&git_text(
             &source,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],

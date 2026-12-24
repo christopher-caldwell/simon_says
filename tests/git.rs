@@ -25,6 +25,19 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     (d, repo, run)
 }
 #[test]
+fn lost_registration_is_detected_even_when_directory_identities_match() {
+    let (_d, repo, run) = fixture();
+    let w = Worktree::create(&repo, &run).unwrap();
+    let id = w.registration_id.as_ref().unwrap();
+    fs::remove_file(w.git_dir.join(format!("simon-{id}"))).unwrap();
+    let error = w.verify_owned().unwrap_err();
+    assert!(
+        error.to_string().contains("registration changed"),
+        "{error}"
+    );
+}
+
+#[test]
 fn clean_isolated_worktree_and_exact_candidates() {
     let (_d, repo, run) = fixture();
     let w = Worktree::create(&repo, &run).unwrap();

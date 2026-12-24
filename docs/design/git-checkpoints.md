@@ -26,9 +26,9 @@ The existing Build controller's `checkpoint_commit` advances after a valid Worke
 
 ## Worktree safety
 
-**Proposed safe default:** use a dedicated run worktree/branch to prevent destructive resets in the user's ordinary working tree. Verify a detached review's ownership, and its clean state after a `pass`, `changes_required` or `retry`. Never `git reset --hard` or `git clean -fd` an arbitrary checkout passed without guarding ownership, run identity, and checkpoint ancestry.
+Simon uses a dedicated run worktree and detached review worktrees. Each new registration has a unique marker inside Git’s worktree administration directory. Simon checks that marker alongside the recorded paths and directory identities. This detects replacement even when a filesystem reuses the same inode numbers. Older records without markers retain their original identity checks.
 
-This differs from some current Orchestrate Build details; the implementation team must explicitly decide whether to reuse the existing checkout policy for the first spike or introduce run worktrees immediately. Either approach must make reset consequences visible and be proven against real repos.
+Reviewers can edit their own checkouts without changing the candidate under review. Reset and cleanup verify ownership before touching a checkout.
 
 ## Ignored files and unfinished work
 
