@@ -6,29 +6,39 @@ Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. 
 
 ## Install
 
-For x86-64 Linux, download the GNU/Linux archive and its checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, run
-
-```sh
-sha256sum -c simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./simon-says-v0.1.0-x86_64-unknown-linux-gnu/simon-says --version
-```
-
-On Apple Silicon, download the archive and checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, verify the archive before extracting it.
-
-```sh
-shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256
-tar -xzf simon-says-v0.1.0-aarch64-apple-darwin.tar.gz
-./simon-says-v0.1.0-aarch64-apple-darwin/simon-says --version
-```
-
-Place the executable in a directory on your PATH. The binary is not Apple-notarized. To build from source with Rust and Cargo, run
+Simon needs Git. If you have Rust and Cargo, install the tagged release from any directory with one command.
 
 ```sh
 cargo install --locked --git https://github.com/christopher-caldwell/simon_says.git --tag v0.1.0 simon-says
 ```
 
-Install Git and any commands or provider CLIs your workflow uses. The examples below use a source checkout.
+Run `simon-says --version` to check for `simon-says 0.1.0`. If you see an older version, `command -v simon-says` shows which copy your shell uses. Cargo normally installs to `~/.cargo/bin`. Make sure that directory is on your PATH ahead of any older copy.
+
+### Install without Rust
+
+Download the archive for your machine and its matching `.sha256` file from [the v0.1.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.1.0). In the download directory, run the block for your platform.
+
+**Linux x86-64 (GNU)**
+
+```sh
+sha256sum -c simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz &&
+  mkdir -p "$HOME/.local/bin" &&
+  cp -i simon-says-v0.1.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
+```
+
+**macOS on Apple Silicon** (without Apple notarization)
+
+```sh
+shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.1.0-aarch64-apple-darwin.tar.gz &&
+  mkdir -p "$HOME/.local/bin" &&
+  cp -i simon-says-v0.1.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
+```
+
+Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+
+Install any commands or provider CLIs your workflow uses. The examples below use a source checkout.
 
 Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
 
