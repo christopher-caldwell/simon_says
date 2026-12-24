@@ -155,6 +155,15 @@ pub struct Submission {
     pub session_fallback: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewFeedback {
+    pub action_id: String,
+    pub role: String,
+    pub outcome: String,
+    pub inspected_commit: String,
+    pub report: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     pub stage: String,
     pub gate: Gate,
@@ -169,6 +178,9 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_report: Option<String>,
     pub feedback: Vec<String>,
+    /// The Reviewer request that the Worker is still addressing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_feedback: Option<ReviewFeedback>,
     pub review_cycles: u32,
     pub unblock_origin: Option<Gate>,
     pub unblock_used: bool,
@@ -248,6 +260,7 @@ impl State {
             candidate_route: None,
             candidate_report: None,
             feedback: vec![],
+            review_feedback: None,
             review_cycles: 0,
             unblock_origin: None,
             unblock_used: false,
@@ -374,6 +387,8 @@ impl State {
                     response.inspected_commit.is_none(),
                     "worker cannot report inspected commit"
                 );
+                // A replacement ends the correction even when it reuses the same commit.
+                self.review_feedback = None;
                 self.candidate_commit = Some(commit.to_owned());
                 self.candidate_route = response.route.clone();
                 self.candidate_report = Some(response.report.clone());
@@ -400,11 +415,19 @@ impl State {
                             && response.candidate_commit == self.candidate_commit),
                     "reviewer cannot nominate a different candidate"
                 );
-                ensure!(
-                    response.inspected_commit.as_deref() == self.candidate_commit.as_deref()
-                        && self.candidate_commit.is_some(),
-                    "review did not inspect candidate"
-                );
+                let inspected_commit = response
+                    .inspected_commit
+                    .filter(|commit| Some(commit) == self.candidate_commit.as_ref())
+                    .context("review did not inspect candidate")?;
+                if response.outcome == "changes_required" {
+                    self.review_feedback = Some(ReviewFeedback {
+                        action_id: response.action_id.clone(),
+                        role: stage.reviewer.clone(),
+                        outcome: response.outcome.clone(),
+                        inspected_commit,
+                        report: response.report.clone(),
+                    });
+                }
                 self.feedback.push(response.report);
                 match response.outcome.as_str() {
                     "pass" => {

@@ -86,6 +86,40 @@ fn handoff_uses_the_accepted_workers_report_not_old_feedback_or_review() {
     );
 }
 #[test]
+fn correction_survives_unblocking_and_restart_until_the_worker_resubmits() {
+    let (w, mut s) = setup();
+    for (id, report) in [("review-1", "fix the heading"), ("review-2", "")] {
+        act(&mut s, &w, "complete", Some("same"), None);
+        assert!(s.review_feedback.is_none());
+        s.start(id.into()).unwrap();
+        s.apply(
+            &w,
+            Response {
+                action_id: id.into(),
+                outcome: "changes_required".into(),
+                inspected_commit: Some("same".into()),
+                report: report.into(),
+                candidate_commit: None,
+                route: None,
+                question: None,
+            },
+        )
+        .unwrap();
+        act(&mut s, &w, "blocked", None, None);
+        act(&mut s, &w, "retry", None, None);
+        s = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        let review = s.review_feedback.as_ref().unwrap();
+        assert_eq!(review.action_id, id);
+        assert_eq!(review.report, report);
+        assert_eq!(s.feedback.last().unwrap(), "full feedback");
+    }
+    act(&mut s, &w, "complete", Some("same"), None);
+    act(&mut s, &w, "pass", None, Some("same"));
+    assert!(s.review_feedback.is_none());
+    assert_eq!(s.stage, "report");
+}
+
+#[test]
 fn bounded_unblock_retries_origin_and_stops_on_second_block() {
     let (w, mut s) = setup();
     act(&mut s, &w, "blocked", None, None);

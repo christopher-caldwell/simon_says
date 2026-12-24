@@ -401,6 +401,19 @@ fn misformed_clarification(original: &str, action_id: &str) -> Option<Response> 
     });
     (identified && !valid).then_some(intent)
 }
+/// Rebuild the same correction from durable state for dispatch and Worker adoption.
+pub(crate) fn review_feedback_field(
+    packet: &mut serde_json::Value,
+    snapshot: &Snapshot,
+    state: &State,
+) {
+    if snapshot.contract >= Some(4) && state.gate == Gate::Worker {
+        if let Some(review) = &state.review_feedback {
+            packet["review_feedback"] = json!(review);
+        }
+    }
+}
+
 /// The packet fields that follow from the run's conversation state. Adoption rebuilds a
 /// recorded packet with the same function. Returns whether this role has answers.
 pub(crate) fn conversation_fields(
@@ -824,6 +837,7 @@ fn execute_locked(store: &RunStore) -> Result<RunRecord> {
             5
         };
         packet["prompt_revision"] = json!(revision);
+        review_feedback_field(&mut packet, &snapshot, &record.state);
         if gate == Gate::Worker {
             packet["controller_checkpoint"] = json!(true);
             if stage.reviewer.is_empty() {
@@ -1617,6 +1631,26 @@ pub fn reset(run_dir: &Path, acknowledge_external_effects: bool) -> Result<()> {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
+
+    #[test]
+    fn earlier_contracts_keep_their_original_correction_packets() {
+        let mut snapshot = Snapshot::create(Path::new("examples/basic/workflow.toml")).unwrap();
+        let workflow = toml::from_str(&snapshot.template).unwrap();
+        let mut state = State::new(&workflow, "baseline".into());
+        state.review_feedback = Some(crate::routing::ReviewFeedback {
+            action_id: "review-1".into(),
+            role: "reviewer".into(),
+            outcome: "changes_required".into(),
+            inspected_commit: "candidate".into(),
+            report: "Please revise".into(),
+        });
+        for contract in [None, Some(2), Some(3)] {
+            snapshot.contract = contract;
+            let mut packet = json!({});
+            review_feedback_field(&mut packet, &snapshot, &state);
+            assert_eq!(packet, json!({}));
+        }
+    }
 
     #[test]
     fn worker_prompt_explains_blocking_and_preserves_legacy_prompt() {

@@ -81,10 +81,19 @@ def main():
         try:
             actual = read(path)
             expected = result(stage, packet)
+            if stage == "investigate" and isinstance(actual, dict):
+                requested = packet["run_context"].strip()
+                if actual.get("question") != requested:
+                    emit(packet, "changes_required",
+                         f"{path} question was {actual.get('question')!r}. Use {requested!r}.",
+                         inspected=head)
+                    return
             good = actual == expected
         except (OSError, ValueError, KeyError, PermissionError):
             good = False
-        emit(packet, "pass" if good else "changes_required", f"Checked {stage} evidence and role output.", inspected=head)
+        report = (f"Checked {stage} evidence and role output." if good
+                  else f"Correct {path} against the source evidence.")
+        emit(packet, "pass" if good else "changes_required", report, inspected=head)
     else:
         raise ValueError("role does not match gate")
 

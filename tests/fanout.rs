@@ -402,6 +402,9 @@ assert "FROZEN PROFILE" in prompt
 if p.get("mode") == "plan":
     result = {"assignments":[{"id":"writer","purpose":"write","owns":["result.txt"],"result":"result.txt"}]}
 elif p.get("mode") == "answer":
+    if "revise this" in p["task"]:
+        correction = json.loads(p["task"].split("Review feedback on ")[1].split(": ", 1)[1])
+        assert correction["role"] == "review" and correction["report"] == "revise this"
     result = {"answer":"corrected" if "revise this" in p["task"] else "first"}
 else:
     assert "Fan-out assignment writer" in prompt

@@ -823,7 +823,8 @@ fn digest(snapshot: &Snapshot) -> String {
     format!("{:x}", hash.finalize())
 }
 // Contract 3 omits the parent purpose from isolated snapshots and uses prompt revision 6.
-const CONTRACT: u32 = 3;
+// Contract 4 identifies the active Reviewer correction in Worker packets.
+const CONTRACT: u32 = 4;
 impl Snapshot {
     pub fn create(path: &Path) -> Result<Self> {
         Self::load(path, Some(CONTRACT))

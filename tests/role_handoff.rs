@@ -176,6 +176,84 @@ fn roles_preserve_question_and_require_exact_approval_before_finalization() {
     assert!(!repo.join("final.json").exists());
 }
 #[test]
+fn command_reviewer_rejects_a_substituted_question_before_handoff() {
+    let (_root, repo, run_dir, context) = fixture(false);
+    // Script only the Investigator. The example's command Reviewer checks both candidates.
+    let workflow = repo.join("workflow.toml");
+    let mut definition: toml::Value =
+        toml::from_str(&fs::read_to_string(&workflow).unwrap()).unwrap();
+    definition["roles"]["investigator"] = toml::toml! {
+        kind = "agent"
+        adapter = "codex"
+        profile = "investigate.md"
+    }
+    .into();
+    fs::write(&workflow, toml::to_string(&definition).unwrap()).unwrap();
+    git(&repo, &["commit", "-qam", "Use a scripted Investigator"]);
+    let requested = fs::read_to_string(&context).unwrap();
+    let draft = |question: &str| {
+        let evidence = serde_json::json!({"question": question, "observations": [4,7,9],
+                                         "evidence": "question.json"});
+        serde_json::json!({"stage":"investigate","gate":"worker","role":"investigator",
+            "outcome":"complete","report":"Recorded the requested question.",
+            "writes":{"investigation.json": evidence.to_string()}})
+    };
+    let fixtures = repo.with_file_name("fixtures.json");
+    fs::write(
+        &fixtures,
+        serde_json::json!({"schema_version":1,"responses":[
+            draft("Which observations were recorded?"), draft(requested.trim())
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let output = cli(&[
+        "run",
+        workflow.to_str().unwrap(),
+        "--project",
+        repo.to_str().unwrap(),
+        "--run-dir",
+        run_dir.to_str().unwrap(),
+        "--context",
+        context.to_str().unwrap(),
+        "--agent-fixtures",
+        fixtures.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let packet = |n| read(&run_dir.join(format!("actions/action-{n}/packet.json")));
+    let retry = packet(2);
+    assert_eq!(retry["role"], "investigator");
+    let report = "investigation.json question was 'Which observations were recorded?'. Use 'How many observations were recorded?'.";
+    assert_eq!(
+        retry["feedback"],
+        serde_json::json!(["Recorded the requested question.", report])
+    );
+    assert_eq!(
+        retry["review_feedback"],
+        serde_json::json!({
+            "action_id":"action-1", "role":"reviewer", "outcome":"changes_required",
+            "inspected_commit":packet(1)["candidate_commit"], "report":report
+        })
+    );
+    assert!(packet(3).get("review_feedback").is_none());
+    let next = packet(4);
+    assert_eq!(next["stage"], "supervise");
+    assert!(next.get("review_feedback").is_none());
+    assert_eq!(
+        next["last_transition"]["report"],
+        "Recorded the requested question."
+    );
+    assert_eq!(
+        read(&run_dir.join("worktree/investigation.json"))["question"],
+        requested.trim()
+    );
+}
+
+#[test]
 fn optional_approval_can_be_disabled_by_author_before_run() {
     let (_root, repo, run_dir, context) = fixture(false);
     let output = run(&repo, &run_dir, &context);

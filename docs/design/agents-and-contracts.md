@@ -47,7 +47,7 @@ A deterministic verifier's exit code is evidence only for what its assertions ge
 
 Reviewer always starts from the exact candidate checkpoint in an isolated detached read-only-intent worktree and gets the original requirements, worker report, and all relevant correction feedback. The Reviewer does not mutate the candidate. Changes in the review worktree are retained, outside the candidate, on `pass`, `changes_required`, `blocked` or `clarify`. A moved review HEAD or altered candidate refuses a pass or a correction request.
 
-On `changes_required`, preserve structured and human-readable feedback in the run directory. Forward the complete feedback and candidate lineage to the same-stage Worker, which may continue from the appropriate candidate rather than restarting the entire workflow.
+For runs frozen under contract 4 or later, the correcting Worker receives `review_feedback` alongside the existing chronological `feedback` list. Simon records the verified Reviewer action ID, frozen role, `changes_required` outcome, inspected commit and opaque report. The request stays with that candidate through clarification, unblocking and recovery. A completed replacement clears it even if the commit is unchanged. The workflow decides how to address the report. See the [packet example](../implementation/authoring-guide.md#action-responses).
 
 ## Session policy
 

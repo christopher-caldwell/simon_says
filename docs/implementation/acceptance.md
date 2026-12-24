@@ -39,7 +39,7 @@
 | Stage `max_attempts` exhausted | Count Simon Worker dispatches per stage visit, persist the count, stop before the next dispatch; resume and reset cannot refresh it |
 | Workflow transition budget exhausted | Stop durably before dispatching additional work; reset cannot extend the limit |
 | Routed approval | Persist the reviewed route through restart and reject altered route or review evidence |
-| Reviewer requests changes | Same-stage Worker gets original contract, exact feedback, and candidate lineage |
+| Reviewer requests changes | Same-stage Worker gets the original contract, mixed history and the exact Reviewer request bound to its action and candidate. A replacement clears the request. |
 | Reviewer repeats changes past configured limit | Durable bounded stop with inspectable evidence |
 | Reviewer wrong inspected commit | Fail closed; no stage advancement |
 | Invalid action ID/outcome/JSON | Fail closed with reset-required or equivalent mechanically safe stop |

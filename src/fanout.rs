@@ -533,7 +533,12 @@ pub fn run(config_path: &Path) -> Result<Outcome> {
         ensure!(!component.is_symlink(), "result path crosses a symlink");
     }
 
-    if record.state.review_cycles > 0 {
+    if let Some(review) = packet.get("review_feedback") {
+        task.push_str(&format!(
+            "\nStage history: {}\nReview feedback on {base}: {review}",
+            packet["feedback"]
+        ));
+    } else if record.state.review_cycles > 0 {
         task.push_str(&format!(
             "\nReview feedback on {base}: {}",
             packet["feedback"]
