@@ -12,7 +12,7 @@ use std::{
 pub struct Workflow {
     pub schema_version: u32,
     pub name: String,
-    /// Reusable workflow purpose, included in every action packet.
+    /// Workflow purpose for ordinary actions. Isolated assignments omit the parent purpose.
     pub purpose: Option<String>,
     pub start: String,
     /// Maximum number of accepted stage transitions, including completion.
@@ -49,8 +49,9 @@ pub struct ReuseEntry {
     /// Tracked path, identical in the parent checkpoint and this run. It must also be a
     /// frozen project file, so no stage can change it.
     pub path: String,
-    /// Frozen draft-07 schema; must be byte-identical to the parent source stage's output schema.
-    pub schema: String,
+    /// Removed; present only in runs frozen by an earlier version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +71,11 @@ pub struct Role {
     /// (outcome `clarify`). The answer is evidence for this role's next action only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clarification: bool,
+    /// Whether a new assignment may continue this role's earlier provider session in the
+    /// same run: `always_fresh` (default) or `resume_when_possible`. An answer or revision
+    /// always continues its own assignment's session when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Per-action wall-clock limit; defaults to 1800 seconds.
     pub timeout_seconds: Option<u64>,
     #[serde(default)]
@@ -81,7 +87,13 @@ pub struct Role {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
+    /// Empty only when the stage declares `participants`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worker: String,
+    /// Independent assignments, participant ID to role. All are required; their reports are
+    /// handed to the next stage.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub participants: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reviewer: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -105,12 +117,24 @@ pub struct Stage {
     /// Stop after review until the accepted checkpoint is explicitly approved.
     #[serde(default)]
     pub approval_required: bool,
+    /// Participant stages only: hold the handoff until the operator approves the exact
+    /// submitted revisions. Unset advances as soon as every participant has submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<SubmissionApproval>,
     #[serde(default)]
     pub max_review_cycles: u32,
     /// Optional cap on Simon's Worker dispatches in one visit to this stage. Each dispatch
     /// is opaque: Simon never counts or limits work inside the invoked role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<u32>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmissionApproval {
+    /// One approval covering every current submission.
+    Group,
+    /// Each participant's current submission is approved on its own.
+    Individual,
 }
 impl Stage {
     pub(crate) fn worker_selects_route(&self) -> bool {
@@ -132,6 +156,10 @@ pub struct Snapshot {
     /// Frozen `--agent-fixtures` content; part of the authority digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_fixtures: Option<String>,
+    /// Template contract this run was created under. Absent for runs frozen before the built-in
+    /// input, output and schema checks were removed; those keep the earlier contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<u32>,
     pub sha256: String,
 }
 /// Identity of one reused, verified evidence file.
@@ -142,6 +170,8 @@ pub struct EvidenceBinding {
     pub source_stage: String,
     pub target_stage: String,
     pub path: String,
+    /// Empty except for lineage frozen by an earlier version.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub schema: String,
     pub mode: String,
     pub blob_oid: String,
@@ -290,6 +320,14 @@ impl Workflow {
         template: &str,
         root: &Path,
     ) -> Result<(Self, BTreeMap<String, String>)> {
+        Self::parse(template, root, false)
+    }
+    /// `legacy` applies the earlier contract, only for children of a run frozen under it.
+    fn parse(
+        template: &str,
+        root: &Path,
+        legacy: bool,
+    ) -> Result<(Self, BTreeMap<String, String>)> {
         let w: Self = toml::from_str(template).context("parse workflow TOML")?;
         ensure!(
             w.schema_version == 1,
@@ -353,14 +391,10 @@ impl Workflow {
                     !entry.path.chars().any(|c| c.is_control()),
                     "continuation path contains control characters"
                 );
-                let target = w.stages.get(&entry.target_stage).with_context(|| {
-                    format!("continuation reuse {}: unknown target_stage", entry.id)
-                })?;
                 ensure!(
-                    target.inputs.contains(&entry.path),
-                    "continuation reuse {}: target stage must list {} in inputs",
-                    entry.id,
-                    entry.path
+                    w.stages.contains_key(&entry.target_stage),
+                    "continuation reuse {}: unknown target_stage",
+                    entry.id
                 );
                 ensure!(
                     w.frozen_project_files.contains(&entry.path),
@@ -368,7 +402,11 @@ impl Workflow {
                     entry.id,
                     entry.path
                 );
-                refs.insert(entry.schema.clone());
+                ensure!(
+                    entry.schema.is_none(),
+                    "continuation reuse {}: schema was removed; check the evidence with a command gate",
+                    entry.id
+                );
             }
         }
         for (name, role) in &w.roles {
@@ -378,6 +416,13 @@ impl Workflow {
                 ensure!(
                     (1..=86400).contains(&seconds),
                     "role {name}: timeout_seconds must be 1..=86400"
+                );
+            }
+            if let Some(session) = &role.session {
+                ensure!(
+                    role.kind == "agent"
+                        && matches!(session.as_str(), "always_fresh" | "resume_when_possible"),
+                    "role {name}: session is for agent roles and must be always_fresh or resume_when_possible"
                 );
             }
             if role.resume_worker_session {
@@ -460,10 +505,18 @@ impl Workflow {
                 "invalid stage name {name:?}"
             );
             ensure!(
-                w.roles.contains_key(&stage.worker),
-                "stage {name}: unknown role {}",
-                stage.worker
+                stage.approval.is_none() || !stage.participants.is_empty(),
+                "stage {name}: approval applies to participant stages; use approval_required after a reviewer"
             );
+            if stage.participants.is_empty() {
+                ensure!(
+                    w.roles.contains_key(&stage.worker),
+                    "stage {name}: unknown role {}",
+                    stage.worker
+                );
+            } else {
+                validate_participants(&w, name, stage)?;
+            }
             for role in [&stage.reviewer, &stage.unblocker]
                 .into_iter()
                 .filter(|role| !role.is_empty())
@@ -533,36 +586,51 @@ impl Workflow {
                     "stage {name}: max_review_cycles must be 1..=100"
                 );
             }
-            for p in stage.inputs.iter().chain(stage.outputs.iter()) {
-                validate_relative_path(p).with_context(|| format!("stage {name}"))?;
-            }
-            let mut protected_inputs = BTreeSet::new();
-            for path in &stage.protected_inputs {
-                ensure!(
-                    stage.inputs.contains(path),
-                    "stage {name}: protected input {path} must be declared in inputs"
-                );
-                ensure!(
-                    !stage.outputs.contains(path),
-                    "stage {name}: protected input {path} cannot also be an output"
-                );
-                ensure!(
-                    protected_inputs.insert(path),
-                    "stage {name}: duplicate protected input {path}"
-                );
-                ensure!(
-                    !path.chars().any(|c| c.is_control()),
-                    "stage {name}: protected input path contains control characters"
-                );
-            }
-            for p in &stage.outputs {
-                ensure!(
-                    !frozen_paths.contains(p),
-                    "stage {name}: output {p} is a frozen project file"
-                );
+            // New runs reject these fields; earlier contracts still validate them.
+            if !legacy {
+                for (field, present) in [
+                    ("inputs", !stage.inputs.is_empty()),
+                    ("protected_inputs", !stage.protected_inputs.is_empty()),
+                    ("outputs", !stage.outputs.is_empty()),
+                    ("output_schema", stage.output_schema.is_some()),
+                ] {
+                    ensure!(
+                        !present,
+                        "stage {name}: {field} was removed. Describe the desired output in instructions, check it with a command gate, and list baseline files that must not change in frozen_project_files"
+                    );
+                }
+            } else {
+                for p in stage.inputs.iter().chain(stage.outputs.iter()) {
+                    validate_relative_path(p).with_context(|| format!("stage {name}"))?;
+                }
+                let mut protected_inputs = BTreeSet::new();
+                for path in &stage.protected_inputs {
+                    ensure!(
+                        stage.inputs.contains(path),
+                        "stage {name}: protected input {path} must be declared in inputs"
+                    );
+                    ensure!(
+                        !stage.outputs.contains(path),
+                        "stage {name}: protected input {path} cannot also be an output"
+                    );
+                    ensure!(
+                        protected_inputs.insert(path),
+                        "stage {name}: duplicate protected input {path}"
+                    );
+                    ensure!(
+                        !path.chars().any(|c| c.is_control()),
+                        "stage {name}: protected input path contains control characters"
+                    );
+                }
+                for p in &stage.outputs {
+                    ensure!(
+                        !frozen_paths.contains(p),
+                        "stage {name}: output {p} is a frozen project file"
+                    );
+                }
             }
             refs.insert(stage.instructions.clone());
-            if let Some(schema) = &stage.output_schema {
+            if let Some(schema) = stage.output_schema.as_ref().filter(|_| legacy) {
                 ensure!(
                     stage.outputs.len() == 1,
                     "stage {name}: output_schema requires exactly one output"
@@ -613,9 +681,6 @@ impl Workflow {
             if w.stages
                 .values()
                 .any(|s| s.output_schema.as_ref() == Some(&name))
-                || w.continuation
-                    .as_ref()
-                    .is_some_and(|c| c.reuse.iter().any(|e| e.schema == name))
             {
                 let schema: serde_json::Value = serde_json::from_str(&content)
                     .with_context(|| format!("invalid JSON schema {name}"))?;
@@ -625,6 +690,38 @@ impl Workflow {
         }
         Ok((w, files))
     }
+}
+fn validate_participants(w: &Workflow, name: &str, stage: &Stage) -> Result<()> {
+    ensure!(
+        stage.worker.is_empty()
+            && stage.reviewer.is_empty()
+            && stage.unblocker.is_empty()
+            && stage.routes.is_empty()
+            && stage.route_selector.is_none()
+            && !stage.approval_required,
+        "stage {name}: participants cannot be combined with worker, reviewer, unblocker, routes or approval_required"
+    );
+    ensure!(
+        stage.participants.len() <= 16,
+        "stage {name}: at most 16 participants"
+    );
+    for (id, role) in &stage.participants {
+        // IDs are directory names, also on case-insensitive filesystems; `.` marks retries.
+        ensure!(
+            id.len() <= 32
+                && id.starts_with(|c: char| c.is_ascii_lowercase())
+                && id.bytes().all(|c| c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || c == b'-'
+                    || c == b'_'),
+            "stage {name}: participant id {id:?} must be lowercase letters, digits, - or _"
+        );
+        ensure!(
+            w.roles.contains_key(role),
+            "stage {name}: participant {id}: unknown role {role}"
+        );
+    }
+    Ok(())
 }
 fn validate_schema(schema: &serde_json::Value) -> Result<()> {
     if let Some(draft) = schema.get("$schema") {
@@ -684,16 +781,19 @@ fn validate_schema(schema: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-fn digest(
-    template: &str,
-    files: &BTreeMap<String, String>,
-    run_context: Option<&str>,
-    continuation: Option<&Lineage>,
-    agent_fixtures: Option<&str>,
-) -> String {
+fn digest(snapshot: &Snapshot) -> String {
+    let Snapshot {
+        template,
+        files,
+        run_context,
+        continuation,
+        agent_fixtures,
+        contract,
+        ..
+    } = snapshot;
     let mut hash = Sha256::new();
-    for (name, content) in
-        std::iter::once(("", template)).chain(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    for (name, content) in std::iter::once(("", template.as_str()))
+        .chain(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     {
         hash.update((name.len() as u64).to_be_bytes());
         hash.update(name.as_bytes());
@@ -716,10 +816,19 @@ fn digest(
         hash.update((fixtures.len() as u64).to_be_bytes());
         hash.update(fixtures.as_bytes());
     }
+    if let Some(contract) = contract {
+        hash.update(b"\xffsimon-contract-v1\0");
+        hash.update(contract.to_be_bytes());
+    }
     format!("{:x}", hash.finalize())
 }
+// Contract 3 omits the parent purpose from isolated snapshots and uses prompt revision 6.
+const CONTRACT: u32 = 3;
 impl Snapshot {
     pub fn create(path: &Path) -> Result<Self> {
+        Self::load(path, Some(CONTRACT))
+    }
+    fn load(path: &Path, contract: Option<u32>) -> Result<Self> {
         let metadata =
             fs::symlink_metadata(path).with_context(|| format!("inspect {}", path.display()))?;
         ensure!(
@@ -728,22 +837,25 @@ impl Snapshot {
         );
         let template =
             fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        let (_, files) = Workflow::parse_and_validate(
+        let (_, files) = Workflow::parse(
             &template,
             path.parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
+            contract.is_none(),
         )?;
-        let sha256 = digest(&template, &files, None, None, None);
-        Ok(Self {
+        let mut snapshot = Self {
             schema_version: 1,
             template,
             files,
             run_context: None,
             continuation: None,
             agent_fixtures: None,
-            sha256,
-        })
+            contract,
+            sha256: String::new(),
+        };
+        snapshot.sha256 = digest(&snapshot);
+        Ok(snapshot)
     }
     /// Bind run-specific user context into the same frozen authority digest.
     pub fn with_context(mut self, path: &Path) -> Result<Self> {
@@ -782,13 +894,7 @@ impl Snapshot {
             "run context must be nonempty and at most 32 KiB"
         );
         self.run_context = Some(content);
-        self.sha256 = digest(
-            &self.template,
-            &self.files,
-            self.run_context.as_deref(),
-            self.continuation.as_ref(),
-            self.agent_fixtures.as_deref(),
-        );
+        self.sha256 = digest(&self);
         Ok(self)
     }
     /// Freeze a deterministic agent-fixture file (UTF-8, regular, at most 256 KiB).
@@ -816,43 +922,80 @@ impl Snapshot {
             "agent fixtures exceed 256 KiB"
         );
         let workflow: Workflow = toml::from_str(&self.template)?;
+        ensure!(
+            workflow.stages.values().all(|s| s.participants.is_empty()),
+            "agent fixtures do not cover participant stages"
+        );
         fixtures::parse(&text, &workflow)?;
         self.agent_fixtures = Some(text);
-        self.sha256 = digest(
-            &self.template,
-            &self.files,
-            self.run_context.as_deref(),
-            self.continuation.as_ref(),
-            self.agent_fixtures.as_deref(),
-        );
+        self.sha256 = digest(&self);
         Ok(self)
     }
     /// Repeat the parent's frozen context verbatim and bind the verified lineage.
     pub fn with_lineage(mut self, run_context: Option<String>, lineage: Lineage) -> Self {
         self.run_context = run_context;
         self.continuation = Some(lineage);
-        self.sha256 = digest(
-            &self.template,
-            &self.files,
-            self.run_context.as_deref(),
-            self.continuation.as_ref(),
-            self.agent_fixtures.as_deref(),
-        );
+        self.sha256 = digest(&self);
         self
+    }
+    /// One participant's assignment as a frozen one-stage workflow, built only from this
+    /// run's frozen authority. It names no other participant.
+    pub(crate) fn participant(
+        &self,
+        parent: &Workflow,
+        stage_name: &str,
+        role_name: &str,
+        max_attempts: Option<u32>,
+    ) -> Result<Self> {
+        let role = parent.roles.get(role_name).context("role not found")?;
+        let mut stage = parent
+            .stages
+            .get(stage_name)
+            .context("stage not found")?
+            .clone();
+        stage.participants.clear();
+        stage.approval = None;
+        stage.worker = role_name.to_owned();
+        stage.on_pass = "complete".into();
+        stage.max_attempts = max_attempts;
+        let mut files = BTreeMap::new();
+        for name in std::iter::once(&stage.instructions).chain(role.profile.as_ref()) {
+            let content = self.files.get(name).context("frozen file missing")?;
+            files.insert(name.clone(), content.clone());
+        }
+        let workflow = Workflow {
+            schema_version: 1,
+            name: parent.name.clone(),
+            // The parent purpose can disclose other participants. Preserve old snapshot
+            // digests when resuming assignments created before this boundary.
+            purpose: if self.contract >= Some(3) {
+                None
+            } else {
+                parent.purpose.clone()
+            },
+            start: stage_name.to_owned(),
+            max_stage_transitions: None,
+            frozen_project_files: parent.frozen_project_files.clone(),
+            roles: BTreeMap::from([(role_name.to_owned(), role.clone())]),
+            stages: BTreeMap::from([(stage_name.to_owned(), stage)]),
+            continuation: None,
+        };
+        let mut snapshot = Self {
+            schema_version: 1,
+            template: toml::to_string(&workflow).context("write participant workflow")?,
+            files,
+            run_context: self.run_context.clone(),
+            continuation: None,
+            agent_fixtures: None,
+            contract: self.contract,
+            sha256: String::new(),
+        };
+        snapshot.sha256 = digest(&snapshot);
+        Ok(snapshot)
     }
     pub fn verify(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "unsupported snapshot version");
-        ensure!(
-            self.sha256
-                == digest(
-                    &self.template,
-                    &self.files,
-                    self.run_context.as_deref(),
-                    self.continuation.as_ref(),
-                    self.agent_fixtures.as_deref()
-                ),
-            "snapshot integrity mismatch"
-        );
+        ensure!(self.sha256 == digest(self), "snapshot integrity mismatch");
         Ok(())
     }
     pub fn write_new(&self, path: &Path) -> Result<()> {
@@ -899,5 +1042,8 @@ pub mod controller;
 pub mod trace;
 
 pub mod cleanup;
+pub mod conversation;
 pub mod coordination;
 pub mod fanout;
+mod participants;
+pub use participants::{approve as approve_submissions, resume_guidance, submissions};

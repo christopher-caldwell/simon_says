@@ -31,6 +31,13 @@ pub struct RunStore {
     root: PathBuf,
     _lock: File,
 }
+impl Drop for RunStore {
+    /// Closing is not enough while other threads spawn processes: a child holds a copy of
+    /// the descriptor until it execs. Unlocking releases the lock for every copy.
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self._lock);
+    }
+}
 impl RunStore {
     pub fn create(root: &Path, snapshot: &Snapshot, record: &RunRecord) -> Result<Self> {
         ensure!(
@@ -233,6 +240,7 @@ impl RunStore {
             .context("action counter exhausted")?;
         record.state.status = Status::Preparing;
         record.state.action_id = Some(id.to_owned());
+        record.state.rejected_action = None;
         record.next_action = next_action;
         self.save(record)
     }
@@ -308,6 +316,7 @@ impl RunStore {
             Status::ApprovalChecking => bail!("approval verification is uncertain; explicit reset is required before reapproval"),
             Status::AdoptionChecking => bail!("Worker adoption verification is uncertain; reconcile processes and external effects and explicitly retry adoption with --reconcile-check"),
             Status::AwaitingClarification => bail!("run awaits an answer to its pending clarification; record it with `simon-says answer`, then resume"),
+            Status::AwaitingParticipants => bail!("run awaits its participants; answer the pending question, then resume"),
             Status::Complete => bail!("run is already complete"),
             Status::Ready => Ok(()),
         }

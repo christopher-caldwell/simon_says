@@ -182,19 +182,22 @@ pub fn adopt(
     )?;
     if stage.reviewer.is_empty() {
         expected_packet["direct_handoff"] = json!(true);
-        if stage.outputs.is_empty() {
+        if packet.get("prompt_revision").and_then(Value::as_u64) < Some(6)
+            && stage.outputs.is_empty()
+        {
             expected_packet["report_only"] = json!(true);
         }
     }
     if packet.get("controller_checkpoint").is_some() {
         expected_packet["controller_checkpoint"] = json!(true);
     }
-    if packet.get("prompt_revision").is_some() {
+    if let Some(revision) = packet.get("prompt_revision").and_then(Value::as_u64) {
         ensure!(
-            packet.get("controller_checkpoint").and_then(Value::as_bool) == Some(true),
-            "prompt revision requires controller checkpointing"
+            matches!(revision, 2..=crate::controller::PROMPT_REVISION)
+                && packet.get("controller_checkpoint").and_then(Value::as_bool) == Some(true),
+            "unsupported prompt revision"
         );
-        expected_packet["prompt_revision"] = json!(2);
+        expected_packet["prompt_revision"] = json!(revision);
     }
     if stage.worker_selects_route() {
         expected_packet["worker_routes"] = json!(stage.routes.keys().collect::<Vec<_>>());
@@ -207,6 +210,14 @@ pub fn adopt(
             "legacy packet cannot omit configured scratch environment"
         );
     }
+    let answered = crate::controller::conversation_fields(
+        &mut expected_packet,
+        &record.state,
+        &stage.worker,
+        role,
+        store.root(),
+    );
+    crate::controller::session_fallback_field(&mut expected_packet, &record.state, role, answered);
     ensure!(
         packet == expected_packet,
         "recorded action packet differs from frozen Worker authority"

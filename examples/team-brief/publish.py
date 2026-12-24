@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -25,5 +26,7 @@ if __name__ == "__main__":
     if "--check" not in sys.argv:
         packet = json.loads(Path(os.environ["SIMON_PACKET"]).read_text())
         Path("research.md").write_text("# Team brief\n\n" + report + "\n")
+        # Fails if an ignore rule would leave the deliverable out of the checkpoint.
+        subprocess.run(["git", "add", "--", "research.md"], check=True, stdout=sys.stderr)
         print(json.dumps(dict(action_id=packet["action_id"], outcome="complete",
                               report="Combined the checked sections in research.md.")))

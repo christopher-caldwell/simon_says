@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -25,6 +25,9 @@ fn state(run: &Path) -> Value {
     serde_json::from_slice(&fs::read(run.join("state.json")).unwrap()).unwrap()
 }
 fn fixture() -> (tempfile::TempDir, PathBuf, String) {
+    fixture_with_conversation("")
+}
+fn fixture_with_conversation(conversation: &str) -> (tempfile::TempDir, PathBuf, String) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     fs::create_dir(&repo).unwrap();
@@ -46,14 +49,19 @@ fn fixture() -> (tempfile::TempDir, PathBuf, String) {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "baseline"]);
     let run = tmp.path().join("run");
-    let out = cli(&[
+    let workflow = repo.join("workflow.toml");
+    let mut args = vec![
         "run",
-        repo.join("workflow.toml").to_str().unwrap(),
+        workflow.to_str().unwrap(),
         "--project",
         repo.to_str().unwrap(),
         "--run-dir",
         run.to_str().unwrap(),
-    ]);
+    ];
+    if !conversation.is_empty() {
+        args.extend(["--conversation", conversation]);
+    }
+    let out = cli(&args);
     assert!(!out.status.success());
     let mut record = state(&run);
     assert_eq!(record["state"]["gate"], "reviewer");
@@ -118,7 +126,8 @@ fn accepts_recorded_exact_review_without_replaying_it() {
 fn refuses_wrong_identity_and_modified_review_checkout() {
     let (_tmp, run, candidate) = fixture();
     assert!(!adopt(&run, "wrong", true).status.success());
-    fs::write(run.join("reviews/action-1/worktree/input.json"), "{}\n").unwrap();
+    let review = run.join("reviews/action-1/worktree");
+    git(&review, &["checkout", "-q", "HEAD~1"]);
     assert!(!adopt(&run, &candidate, true).status.success());
     assert_eq!(state(&run)["state"]["status"], "adoption_checking");
     assert!(!run.join("actions/action-2").exists());
@@ -143,4 +152,32 @@ fn refuses_a_review_echoing_a_different_commit() {
     assert!(!adopt(&run, &candidate, true).status.success());
     assert_eq!(state(&run)["state"]["status"], "running");
     assert!(!run.join("actions/action-2").exists());
+}
+
+#[test]
+fn adopts_with_conversation_on_or_off_and_refuses_a_tampered_setting() {
+    for (conversation, key) in [("on", "clarification"), ("off", "conversation")] {
+        for tamper in [false, true] {
+            let (_tmp, run, candidate) = fixture_with_conversation(conversation);
+            let path = run.join("actions/action-1/packet.json");
+            let mut packet: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(!packet[key].is_null(), "{conversation}");
+            if tamper {
+                packet.as_object_mut().unwrap().remove(key);
+                fs::write(&path, serde_json::to_vec(&packet).unwrap()).unwrap();
+            } else {
+                // A passing Reviewer's own edits do not block adoption.
+                fs::write(run.join("reviews/action-1/worktree/notes"), "mine").unwrap();
+            }
+            let out = adopt(&run, &candidate, true);
+            assert_eq!(
+                out.status.success(),
+                !tamper,
+                "{conversation}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let status = if tamper { "running" } else { "ready" };
+            assert_eq!(state(&run)["state"]["status"], status);
+        }
+    }
 }

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::Value;
 use std::{
     fs,

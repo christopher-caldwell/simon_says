@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run local sequential workflows with durable action records"
+    about = "Run local workflows with durable action records and isolated participants"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,6 +43,9 @@ enum Command {
         /// live provider. Ordinary command roles still run for real. See the authoring guide.
         #[arg(long)]
         agent_fixtures: Option<PathBuf>,
+        /// Allow (on) or stop (off) agent questions; unset follows the workflow's roles.
+        #[arg(long)]
+        conversation: Option<Toggle>,
     },
     /// Preview, then affirm, a new linked run from a parent's verified accepted checkpoint.
     Continue {
@@ -118,6 +121,19 @@ enum Command {
         #[arg(long)]
         note: Option<String>,
     },
+    /// Show the open participant stage's submissions so far and the ID each approval needs.
+    Submissions { run_dir: PathBuf },
+    /// Approve exactly the submissions an ID from `submissions` names; then `resume`.
+    ApproveSubmissions {
+        run_dir: PathBuf,
+        #[arg(long)]
+        expected_approval: String,
+        /// Required for individual approvals; omitted for a group approval.
+        #[arg(long)]
+        participant: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Recover an interrupted initialization after verifying the recorded checkout.
     RecoverInit {
         run_dir: PathBuf,
@@ -132,6 +148,13 @@ enum Command {
         adopt_existing: bool,
     },
     /// Remove only clean, verified review worktrees from a completed run.
+    /// Allow or stop agent questions in a run.
+    Conversation { run_dir: PathBuf, setting: Toggle },
+    /// Talk to an agent about its open question (omit --participant for an ordinary run) or
+    /// a participant's submitted report. Nothing is answered, submitted or changed.
+    Discuss(ParticipantMessage),
+    /// Reopen one participant's assignment to replace its submitted report.
+    Revise(ParticipantMessage),
     CleanupReviews {
         run_dir: PathBuf,
         #[arg(long)]
@@ -169,6 +192,35 @@ enum Command {
         #[arg(long)]
         reconcile_check: bool,
     },
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Toggle {
+    On,
+    Off,
+}
+#[derive(Args)]
+struct ParticipantMessage {
+    run_dir: PathBuf,
+    #[arg(long)]
+    participant: Option<String>,
+    #[arg(long, conflicts_with = "stdin")]
+    text: Option<String>,
+    #[arg(long)]
+    stdin: bool,
+}
+impl ParticipantMessage {
+    fn read(&self) -> Result<String> {
+        use std::io::Read;
+        if let Some(text) = &self.text {
+            return Ok(text.clone());
+        }
+        ensure!(self.stdin, "provide --text or --stdin");
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(simon_says::routing::MAX_ANSWER_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        String::from_utf8(bytes).context("message must be UTF-8")
+    }
 }
 #[derive(Subcommand)]
 enum CoordCommand {
@@ -320,6 +372,7 @@ fn main() -> Result<()> {
             run_dir,
             context,
             agent_fixtures,
+            conversation,
         } => {
             controller::initialize_with_options(
                 &template,
@@ -328,6 +381,9 @@ fn main() -> Result<()> {
                 context.as_deref(),
                 agent_fixtures.as_deref(),
             )?;
+            if let Some(setting) = conversation {
+                controller::set_conversation(&run_dir, matches!(setting, Toggle::On))?;
+            }
             print_result(controller::execute(&run_dir)?)?;
         }
         Command::Continue { action } => match action {
@@ -377,6 +433,31 @@ fn main() -> Result<()> {
                 );
             }
         },
+        Command::Conversation { run_dir, setting } => {
+            controller::set_conversation(&run_dir, matches!(setting, Toggle::On))?
+        }
+        Command::Discuss(message) => {
+            let reply = simon_says::conversation::discuss(
+                &message.run_dir,
+                message.participant.as_deref(),
+                &message.read()?,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+        }
+        Command::Revise(message) => {
+            simon_says::conversation::revise(
+                &message.run_dir,
+                message
+                    .participant
+                    .as_deref()
+                    .context("revise needs --participant")?,
+                &message.read()?,
+            )?;
+            println!(
+                "participant reopened; next: {}",
+                simon_says::resume_guidance(&message.run_dir)
+            );
+        }
         Command::Status { run_dir } => {
             let mut value = serde_json::to_value(controller::status(&run_dir)?)?;
             if let Some(lineage) = simon_says::store::RunStore::read_verified(&run_dir)?
@@ -441,8 +522,26 @@ fn main() -> Result<()> {
                 "{}",
                 serde_json::json!({"schema": 1, "result": "answered", "run_id": record.run_id,
                     "request_id": request, "status": record.state.status,
-                    "next": format!("simon-says resume {}", run_dir.display())})
+                    "next": simon_says::resume_guidance(&run_dir)})
             );
+        }
+        Command::Submissions { run_dir } => println!(
+            "{}",
+            serde_json::to_string_pretty(&simon_says::submissions(&run_dir)?)?
+        ),
+        Command::ApproveSubmissions {
+            run_dir,
+            expected_approval,
+            participant,
+            note,
+        } => {
+            simon_says::approve_submissions(
+                &run_dir,
+                participant.as_deref(),
+                &expected_approval,
+                note,
+            )?;
+            println!("approval recorded; resume a paused run to advance");
         }
         Command::Approve {
             run_dir,

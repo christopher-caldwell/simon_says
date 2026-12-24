@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! Coordinator-led fan-out and agent communication through the real CLI, offline.
 //! Deterministic scripts stand in for models; see examples/fanout-offline.
 use serde_json::{json, Value};
@@ -209,7 +209,23 @@ fn peers_disabled_routes_the_same_question_to_the_coordinator() {
 fn launches_exactly_the_requested_number_of_workers() {
     for n in [1u32, 2, 4] {
         let e = setup("normal", n, true);
-        assert!(e.start().status.success(), "n={n}");
+        // At first dispatch every child must already have a registered checkout.
+        let worker = e.project.join("child_worker.py");
+        let script = fs::read_to_string(&worker).unwrap().replace(
+            "log(\"dispatch\")",
+            r#"root = pathlib.Path(os.environ["SIMON_COORD_DIR"]) / "children"
+for child in range(1, json.loads(pathlib.Path("fanout-input.json").read_text())["workers"] + 1):
+    state = json.loads((root / f"w{child}" / "state.json").read_text())
+    assert state["state"]["status"] != "initializing"
+    assert pathlib.Path(state["worktree"]["path"]).is_dir()
+log("dispatch")"#,
+        );
+        fs::write(worker, script).unwrap();
+        git(
+            &e.project,
+            &["commit", "-qam", "assert child startup order"],
+        );
+        assert!(e.start().status.success(), "n={n}: {}", e.stop_reason());
         assert_eq!(e.children(), n as usize);
         assert_eq!(e.log().matches("dispatch").count(), n as usize);
         assert_eq!(e.ledger()["workers"], n);
@@ -305,7 +321,12 @@ fn interrupted_collection_reconciles_without_duplicate_dispatch() {
     let e = setup("normal", 3, true);
     fs::write(&e.flag, "x").unwrap();
     assert!(!e.start().status.success());
-    assert_eq!(e.log().matches("dispatch").count(), 3);
+    assert_eq!(
+        e.log().matches("dispatch").count(),
+        3,
+        "{}",
+        e.stop_reason()
+    );
     fs::remove_file(&e.flag).unwrap();
     let run = e.run.to_str().unwrap();
     let r = e.cli(&["reset", run, "--acknowledge-external-effects"]);
@@ -488,4 +509,122 @@ print(json.dumps(dict(action_id=p["action_id"], outcome="complete", report="rece
     );
     assert_eq!(e.status()["state"]["status"], "complete");
     assert!(!e.group().exists());
+}
+
+/// Rewrite a freshly initialized run as one frozen before the contract marker existed.
+fn make_legacy(run: &Path) {
+    use sha2::{Digest, Sha256};
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(run.join(name)).unwrap()).unwrap()
+    };
+    let mut snapshot = read("snapshot.json");
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .remove("contract")
+        .unwrap();
+    let mut hash = Sha256::new();
+    let mut part = |text: &str| {
+        hash.update((text.len() as u64).to_be_bytes());
+        hash.update(text.as_bytes());
+    };
+    part("");
+    part(snapshot["template"].as_str().unwrap());
+    for (name, content) in snapshot["files"].as_object().unwrap() {
+        part(name);
+        part(content.as_str().unwrap());
+    }
+    let context = snapshot["run_context"].as_str().unwrap();
+    hash.update(b"\xffsimon-run-context-v1\0");
+    hash.update((context.len() as u64).to_be_bytes());
+    hash.update(context.as_bytes());
+    let digest = format!("{:x}", hash.finalize());
+    snapshot["sha256"] = digest.clone().into();
+    let mut record = read("state.json");
+    record["snapshot_digest"] = digest.into();
+    fs::write(run.join("snapshot.json"), snapshot.to_string()).unwrap();
+    fs::write(run.join("state.json"), record.to_string()).unwrap();
+}
+
+#[test]
+fn legacy_parent_keeps_the_earlier_contract_for_old_and_unstarted_children() {
+    let e = setup("normal", 4, true);
+    let child = e.project.join("child.toml");
+    let mut template = fs::read_to_string(&child).unwrap();
+    template.push_str("inputs = [\"scenario.json\"]\nprotected_inputs = [\"scenario.json\"]\n");
+    fs::write(&child, template).unwrap();
+    git(&e.project, &["commit", "-qam", "legacy child"]);
+
+    // A new run does not accept the removed fields.
+    assert!(!e.start().status.success());
+    assert!(e.stop_reason().contains("was removed") || e.children() == 0);
+    assert_eq!(e.children(), 0);
+    fs::remove_dir_all(&e.run).unwrap();
+    git(&e.project, &["worktree", "prune"]);
+
+    let ctx = e._t.path().join("task.md");
+    simon_says::controller::initialize_with_context(
+        &e.project.join("workflow.toml"),
+        &e.project,
+        &e.run,
+        Some(&ctx),
+    )
+    .unwrap();
+    make_legacy(&e.run);
+    let run = e.run.to_str().unwrap();
+    fs::write(&e.flag, "x").unwrap();
+    assert!(!e.cli(&["resume", run]).status.success());
+    assert_eq!(e.children(), 4);
+    let frozen = fs::read_to_string(e.group().join("children/w4/snapshot.json")).unwrap();
+    assert!(frozen.contains("protected_inputs") && !frozen.contains("\"contract\""));
+
+    // Keep three finished children and make the fourth one not yet started.
+    let w4 = e.group().join("children/w4");
+    git(
+        &e.project,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            w4.join("worktree").to_str().unwrap(),
+        ],
+    );
+    fs::remove_dir_all(&w4).unwrap();
+    fs::remove_file(&e.flag).unwrap();
+    let r = e.cli(&["reset", run, "--acknowledge-external-effects"]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let r = e.cli(&["resume", run]);
+    assert!(r.status.success(), "{}", e.stop_reason());
+    assert_eq!(e.status()["state"]["status"], "complete");
+    assert_eq!(e.children(), 4);
+    assert_eq!(e.log().matches("dispatch").count(), 5, "{}", e.log());
+    assert_eq!(e.file("area-4/done.txt"), "ok");
+}
+
+#[test]
+fn combine_refuses_to_overwrite_ignored_parent_files() {
+    for path in ["area-1/parser.txt", "fanout.json"] {
+        let e = setup("normal", 3, true);
+        fs::write(&e.flag, "x").unwrap();
+        assert!(!e.start().status.success());
+        fs::remove_file(&e.flag).unwrap();
+        let run = e.run.to_str().unwrap();
+        let r = e.cli(&["reset", run, "--acknowledge-external-effects"]);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        // Ignore it only now, so the finished children could commit their own copies.
+        fs::write(e.project.join(".git/info/exclude"), format!("/{path}\n")).unwrap();
+        let kept = e.run.join("worktree").join(path);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "precious").unwrap();
+        assert!(!e.cli(&["resume", run]).status.success());
+        assert!(
+            e.stop_reason().contains("would overwrite"),
+            "{}",
+            e.stop_reason()
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "precious");
+        assert_eq!(e.accepted(), e.baseline());
+        // Nothing else was combined first.
+        assert!(!e.run.join("worktree/area-2/render.txt").exists());
+    }
 }

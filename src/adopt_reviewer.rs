@@ -129,6 +129,19 @@ pub fn adopt(
         expected_packet["review_routes"] = Value::Null;
         expected_packet["candidate_route"] = json!(record.state.candidate_route);
     }
+    if let Some(revision @ 3..=crate::controller::PROMPT_REVISION) =
+        packet.get("prompt_revision").and_then(Value::as_u64)
+    {
+        expected_packet["prompt_revision"] = json!(revision);
+    }
+    let answered = crate::controller::conversation_fields(
+        &mut expected_packet,
+        &record.state,
+        &stage.reviewer,
+        role,
+        store.root(),
+    );
+    crate::controller::session_fallback_field(&mut expected_packet, &record.state, role, answered);
     ensure!(
         packet == expected_packet,
         "recorded action packet differs from frozen Reviewer authority"
@@ -197,8 +210,8 @@ pub fn adopt(
         store.save(&record)?;
     }
     worker.verify_candidate(expected_candidate, &record.state.accepted_commit)?;
-    review.verify_candidate(expected_candidate, expected_candidate)?;
-    review.verify_pristine()?;
+    // As in the controller, private Reviewer edits are kept and never accepted.
+    review.verify_held(expected_candidate, expected_candidate)?;
     artifact::inputs(&worker.path, expected_candidate, stage)?;
     artifact::frozen_paths(
         &worker.path,

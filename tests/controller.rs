@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 
 use std::{
     fs,
@@ -230,22 +230,6 @@ fn state(r: &Path) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 #[test]
-fn invalid_schema_output_never_starts_reviewer() {
-    let (_tmp, p, r) = setup();
-    change_script(&p, |s| {
-        s.replace("return {\"count\": len(values)", "return {\"count\": -1")
-    });
-    let result = run_cli(&p, &r);
-    assert!(
-        !result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
-    );
-    assert!(String::from_utf8_lossy(&result.stderr).contains("violates schema"));
-    assert_eq!(state(&r)["state"]["status"], "running");
-    assert!(!r.join("actions/action-1").exists());
-}
-#[test]
 fn wrong_identity_never_advances() {
     let (_tmp, p, r) = setup();
     change_script(&p, |s| {
@@ -388,10 +372,10 @@ fn live_authority_or_state_mutation_is_detected_and_running_state_restored() {
     assert!(!cli(&["resume", r.to_str().unwrap()]).status.success());
 }
 #[test]
-fn review_checkout_mutation_stops_without_accepting_candidate() {
+fn a_moved_review_head_stops_without_accepting_candidate() {
     let (_tmp, p, r) = setup();
     change_script(&p, |s| {
-        s.replace("if stage not in (\"validate\", \"report\"):", "if gate == 'reviewer':\n        Path('unexpected-review-file').write_text('changed')\n    if stage not in (\"validate\", \"report\"):")
+        s.replace("if stage not in (\"validate\", \"report\"):", "if gate == 'reviewer':\n        subprocess.check_call(['git','-c','user.name=R','-c','user.email=r@example.invalid','commit','-q','--allow-empty','-m','moved'])\n    if stage not in (\"validate\", \"report\"):")
     });
     let result = run_cli(&p, &r);
     assert!(!result.status.success());
@@ -413,9 +397,9 @@ fn run_uses_snapshot_when_original_template_and_schema_change() {
 #[test]
 fn pre_action_failure_is_durable_and_not_repeated_on_resume() {
     let (_tmp, p, r) = setup();
-    git(&p, &["rm", "-q", "input.json"]);
-    git(&p, &["commit", "-qm", "remove input"]);
-    assert!(!run_cli(&p, &r).status.success());
+    simon_says::controller::initialize(&p.join("workflow.toml"), &p, &r).unwrap();
+    fs::write(r.join("worktree/input.json"), "changed outside any action").unwrap();
+    assert!(!cli(&["resume", r.to_str().unwrap()]).status.success());
     let s = state(&r);
     assert_eq!(s["state"]["status"], "preparing");
     assert_eq!(s["state"]["action_id"], "action-0");
@@ -423,7 +407,7 @@ fn pre_action_failure_is_durable_and_not_repeated_on_resume() {
     assert!(s["state"]["stop_reason"]
         .as_str()
         .unwrap()
-        .contains("input"));
+        .contains("dirty"));
     assert!(!cli(&["resume", r.to_str().unwrap()]).status.success());
     assert!(!r.join("actions/action-0").exists());
 }
@@ -1035,15 +1019,6 @@ fn worker_cannot_change_frozen_project_verifier() {
     change_script(&p, |s| {
         s.replace("subprocess.run([\"git\", \"add\", \"--\", path], check=True)", "Path('workflow_action.py').write_text(Path('workflow_action.py').read_text() + '\\n# changed verifier\\n')\n        subprocess.run(['git', 'add', '--', path, 'workflow_action.py'], check=True)")
     });
-    let workflow = p.join("workflow.toml");
-    let text = fs::read_to_string(&workflow).unwrap().replacen(
-        "schema_version = 1",
-        "schema_version = 1\nfrozen_project_files = [\"workflow_action.py\"]",
-        1,
-    );
-    fs::write(&workflow, text).unwrap();
-    git(&p, &["add", "workflow.toml"]);
-    git(&p, &["commit", "-qm", "freeze verifier"]);
     let result = run_cli(&p, &r);
     assert!(
         !result.status.success(),

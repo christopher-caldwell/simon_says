@@ -2,6 +2,7 @@
 use crate::{Stage, Workflow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +24,8 @@ pub enum Status {
     AdoptionChecking,
     /// A role asked a question; nothing runs until an explicit answer is recorded.
     AwaitingClarification,
+    /// A participant stage is paused for the operator: a question or a required approval.
+    AwaitingParticipants,
     Complete,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,8 +84,6 @@ pub struct PendingApproval {
 }
 pub const MAX_QUESTION_BYTES: usize = 4096;
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024;
-/// Answered questions allowed per role, stage visit and gate before the run stops.
-pub const MAX_CLARIFICATIONS_PER_VISIT: usize = 3;
 /// An open question. `request_id` is opaque, random per ask and persisted here; `answer`
 /// accepts it only while this exact question is pending for this run's stage, gate and visit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +98,9 @@ pub struct PendingClarification {
     pub visit: u32,
     pub author: String,
     pub question: String,
+    /// The role's freeform report sent with the question.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
 }
 /// An answered question, kept for the current stage visit and given only to the same role and gate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +113,9 @@ pub struct Clarification {
     pub role: String,
     pub visit: u32,
     pub question: String,
+    /// The role's freeform report sent with the question.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub report: String,
     pub answer: String,
     pub answered_at_unix: u64,
 }
@@ -126,6 +133,26 @@ pub struct Transition {
     /// Review feedback, when the workflow chose to review the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_report: Option<String>,
+    /// One report per participant of a participant stage, each kept as its own value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submissions: Vec<Submission>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Submission {
+    pub participant: String,
+    pub role: String,
+    /// Configured values; null means the provider's default.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The participant's accepted checkpoint. Simon does not merge it.
+    pub commit: String,
+    pub run_dir: std::path::PathBuf,
+    pub report: String,
+    /// One for the first submission; each requested revision adds one.
+    pub revision: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_fallback: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -164,6 +191,50 @@ pub struct State {
     /// Answers for the current stage visit; cleared when the stage advances.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clarifications: Vec<Clarification>,
+    /// The worker checkout holds uncommitted, unaccepted work from a blocked or
+    /// clarifying Worker of this stage visit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished_work: bool,
+    /// The one action the controller saw finish and then rejected for its own result: a
+    /// failed exit or an unusable response. Any other failure leaves effects uncertain.
+    /// Only this permits an automatic participant retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected_action: Option<String>,
+    /// Previous rejected turn whose checkout is being reused. Informational only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+    /// The user's choice about agent questions; unset leaves each role's `clarification`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<bool>,
+    /// The next Worker dispatch continues an existing assignment (an answer or a requested
+    /// revision), so it does not spend `max_attempts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuing: bool,
+    /// Last provider session of each role's Worker in this run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessions: BTreeMap<String, SessionRef>,
+    /// Why this assignment continued in a fresh session instead of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_fallback: Option<String>,
+    /// An operator's request to revise the submitted report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Submissions replaced by a revision, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_submissions: Vec<PriorSubmission>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRef {
+    pub adapter: String,
+    pub id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriorSubmission {
+    pub revision: usize,
+    pub report: String,
+    pub commit: String,
 }
 impl State {
     pub fn new(workflow: &Workflow, baseline: String) -> Self {
@@ -188,6 +259,15 @@ impl State {
             last_transition: None,
             pending_clarification: None,
             clarifications: Vec::new(),
+            unfinished_work: false,
+            rejected_action: None,
+            retry_of: None,
+            conversation: None,
+            continuing: false,
+            sessions: BTreeMap::new(),
+            session_fallback: None,
+            revision: None,
+            prior_submissions: Vec::new(),
         }
     }
     pub fn start(&mut self, action_id: String) -> Result<()> {
@@ -198,7 +278,7 @@ impl State {
             "action can only start from ready or matching preparation"
         );
         ensure!(!action_id.trim().is_empty(), "empty action identity");
-        if self.gate == Gate::Worker {
+        if self.gate == Gate::Worker && !std::mem::take(&mut self.continuing) {
             self.stage_attempts = self
                 .stage_attempts
                 .checked_add(1)
@@ -211,6 +291,7 @@ impl State {
     /// True when the next dispatch would be a Worker attempt beyond the stage's `max_attempts`.
     pub fn attempt_budget_exhausted(&self, stage: &Stage) -> bool {
         self.gate == Gate::Worker
+            && !self.continuing
             && stage
                 .max_attempts
                 .is_some_and(|max| self.stage_attempts >= max)
@@ -226,7 +307,6 @@ impl State {
             self.action_id.as_deref() == Some(response.action_id.as_str()),
             "action identity mismatch"
         );
-        ensure!(!response.report.trim().is_empty(), "empty action report");
         ensure!(
             response.question.is_none(),
             "question is only valid with outcome clarify"
@@ -297,6 +377,8 @@ impl State {
                 self.candidate_commit = Some(commit.to_owned());
                 self.candidate_route = response.route.clone();
                 self.candidate_report = Some(response.report.clone());
+                self.unfinished_work = false;
+                self.revision = None;
                 self.feedback.push(response.report);
                 self.unblock_used = false;
                 if stage.reviewer.is_empty() {
@@ -398,10 +480,47 @@ impl State {
             }
             _ => anyhow::bail!("invalid outcome for gate"),
         }
+        self.retry_of = None;
         self.action_id = None;
         if self.status == Status::Running {
             self.status = Status::Ready;
         }
+        Ok(())
+    }
+    /// Advance a participant stage once every assignment has submitted. The accepted
+    /// checkpoint does not change.
+    pub fn collect(
+        &mut self,
+        workflow: &Workflow,
+        action_id: &str,
+        submissions: Vec<Submission>,
+    ) -> Result<()> {
+        ensure!(
+            self.status == Status::Running && self.action_id.as_deref() == Some(action_id),
+            "collection requires the running action"
+        );
+        let stage = workflow
+            .stages
+            .get(&self.stage)
+            .ok_or_else(|| anyhow::anyhow!("unknown current stage"))?;
+        ensure!(
+            !stage.participants.is_empty()
+                && submissions
+                    .iter()
+                    .map(|s| &s.participant)
+                    .eq(stage.participants.keys()),
+            "every participant must submit exactly once"
+        );
+        let next = stage.on_pass.clone();
+        let before = self.stage_transitions;
+        self.gate = Gate::Worker;
+        self.advance(workflow, &next, action_id, None);
+        if self.stage_transitions != before {
+            if let Some(transition) = self.last_transition.as_mut() {
+                transition.submissions = submissions;
+            }
+        }
+        self.action_id = None;
         Ok(())
     }
     /// Stop for a question from the current role. Nothing advances, is approved or counts as a
@@ -419,7 +538,6 @@ impl State {
                 && response.route.is_none(),
             "a clarification cannot report commits or a route"
         );
-        ensure!(!response.report.trim().is_empty(), "empty action report");
         let question = response.question.unwrap_or_default();
         ensure!(
             !question.trim().is_empty() && question.len() <= MAX_QUESTION_BYTES,
@@ -435,22 +553,12 @@ impl State {
             Gate::Unblocker => &stage.unblocker,
         };
         ensure!(
-            workflow.roles.get(role).is_some_and(|r| r.clarification),
+            workflow
+                .roles
+                .get(role)
+                .is_some_and(|r| self.may_ask(r.clarification)),
             "role {role:?} is not configured to ask clarifying questions"
         );
-        let asked = self
-            .clarifications
-            .iter()
-            .filter(|c| {
-                c.gate == self.gate && c.stage == self.stage && c.visit == self.stage_transitions
-            })
-            .count();
-        if asked >= MAX_CLARIFICATIONS_PER_VISIT {
-            self.status = Status::Stopped;
-            self.stop_reason = Some("clarification limit reached for this stage visit".into());
-            self.action_id = None;
-            return Ok(());
-        }
         self.pending_clarification = Some(PendingClarification {
             // Fresh OS randomness per ask: run ids are only directory names and can repeat.
             request_id: format!("clr-{}", uuid::Uuid::new_v4().simple()),
@@ -461,10 +569,16 @@ impl State {
             visit: self.stage_transitions,
             author: role.clone(),
             question,
+            report: response.report,
         });
+        self.retry_of = None;
         self.status = Status::AwaitingClarification;
         self.action_id = None;
         Ok(())
+    }
+    /// Whether a role may ask the operator now. The run's setting overrides the workflow's.
+    pub fn may_ask(&self, role_opted_in: bool) -> bool {
+        self.conversation.unwrap_or(role_opted_in)
     }
     /// Record the answer to exactly the pending question and make the same role runnable again.
     pub fn answer(&mut self, request_id: &str, answer: String, at_unix: u64) -> Result<()> {
@@ -496,9 +610,11 @@ impl State {
             role: p.role,
             visit: p.visit,
             question: p.question,
+            report: p.report,
             answer,
             answered_at_unix: at_unix,
         });
+        self.continuing = self.gate == Gate::Worker;
         self.status = Status::Ready;
         Ok(())
     }
@@ -569,7 +685,11 @@ impl State {
         Ok(())
     }
     /// Check identically before requesting approval and before dispatching.
-    fn transition_block_reason(&self, workflow: &Workflow, next: &str) -> Option<&'static str> {
+    pub(crate) fn transition_block_reason(
+        &self,
+        workflow: &Workflow,
+        next: &str,
+    ) -> Option<&'static str> {
         if workflow
             .max_stage_transitions
             .is_some_and(|max| self.stage_transitions >= max)
@@ -611,6 +731,7 @@ impl State {
             review_action: review_action.to_owned(),
             selected_route: route.map(str::to_owned),
             report: self.candidate_report.take(),
+            submissions: Vec::new(),
             review_report: if self.gate == Gate::Reviewer {
                 self.feedback.last().cloned()
             } else {
@@ -626,6 +747,8 @@ impl State {
             self.stage_attempts = 0;
             self.feedback.clear();
             self.clarifications.clear();
+            self.session_fallback = None;
+            self.prior_submissions.clear();
             self.unblock_used = false;
             self.status = Status::Ready;
         }

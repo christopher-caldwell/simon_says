@@ -59,7 +59,7 @@ def main():
             raise ValueError("reviewer does not have the exact candidate")
         if stage == "simulate":
             result = read("simulation.json")
-            valid = result["issue"] == (not engine["correct"]) and result["observed_value"] == (42 if engine["correct"] else 0)
+            valid = set(result) == {"issue", "attempt", "observed_value"} and type(result["attempt"]) is int and result["attempt"] >= 1 and result["issue"] == (not engine["correct"]) and result["observed_value"] == (42 if engine["correct"] else 0)
             if not valid:
                 return emit(packet, "changes_required", "Correct the observed result.", inspected=head)
             route = "issues" if result["issue"] else "clean"
@@ -70,7 +70,7 @@ def main():
             return emit(packet, "pass", "Inspected the exact simulated observation.", inspected=head, route=route)
         if stage == "repair":
             repair, result = read("repair.json"), read("simulation.json")
-            valid = repair["issue_observed"] and result["issue"] and repair["fix_applied"] == engine["correct"]
+            valid = set(repair) == {"issue_observed", "repair_attempt", "fix_applied"} and type(repair["repair_attempt"]) is int and repair["repair_attempt"] >= 1 and repair["issue_observed"] is True and result["issue"] and repair["fix_applied"] == engine["correct"]
             return emit(packet, "pass" if valid else "changes_required", "Reviewed repair against the reported issue.", inspected=head)
     raise ValueError("unexpected stage, role or gate")
 

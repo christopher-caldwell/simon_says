@@ -179,25 +179,6 @@ fn build_plan(request: &Request, record: &RunRecord, parent: &Snapshot) -> Resul
             .with_context(|| {
                 format!("evidence {id}: parent has no stage {}", entry.source_stage)
             })?;
-        ensure!(
-            source.outputs.contains(&entry.path),
-            "evidence {id}: {} is not a declared output of parent stage {}",
-            entry.path,
-            entry.source_stage
-        );
-        let parent_schema = source
-            .output_schema
-            .as_ref()
-            .and_then(|name| parent.files.get(name))
-            .with_context(|| format!("evidence {id}: parent stage declares no output schema"))?;
-        let schema = successor
-            .files
-            .get(&entry.schema)
-            .context("frozen schema missing")?;
-        ensure!(
-            parent_schema == schema,
-            "evidence {id}: the contract schema differs from the parent's output schema; incompatible"
-        );
         if source.approval_required {
             ensure!(
                 state.approvals.iter().any(|a| a.stage == entry.source_stage
@@ -210,13 +191,12 @@ fn build_plan(request: &Request, record: &RunRecord, parent: &Snapshot) -> Resul
         }
         let (mode, blob_oid, bytes) =
             artifact::evidence_blob(&worktree.source, request.checkpoint, &entry.path)?;
-        artifact::validate_json(schema, &bytes, &format!("evidence {id}"))?;
         bindings.push(EvidenceBinding {
             id: entry.id.clone(),
             source_stage: entry.source_stage.clone(),
             target_stage: entry.target_stage.clone(),
             path: entry.path.clone(),
-            schema: entry.schema.clone(),
+            schema: String::new(),
             mode,
             blob_oid,
             sha256: sha256(&bytes),

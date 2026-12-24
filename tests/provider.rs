@@ -12,6 +12,7 @@ fn role(kind: &str, adapter: Option<&str>) -> Role {
         effort: None,
         profile: None,
         resume_worker_session: false,
+        session: None,
         clarification: false,
         timeout_seconds: None,
         args: vec![],
@@ -783,8 +784,9 @@ fn codex_session_continuation_is_explicit_worker_only_and_identity_bound() {
     let mut r = role("agent", Some("codex"));
     r.model = Some("model".into());
     r.effort = Some("high".into());
+    // The controller decides when a Worker continues; a continuation needs no role opt-in.
     assert!(
-        prepare_with_session(&r, Gate::Worker, "prompt", dir.path(), &packet, Some(id)).is_err()
+        prepare_with_session(&r, Gate::Worker, "prompt", dir.path(), &packet, Some(id)).is_ok()
     );
     r.resume_worker_session = true;
     let p =

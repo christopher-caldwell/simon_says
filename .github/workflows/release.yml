@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and package the Linux CLI
+        run: |
+          test "$(uname -m)" = x86_64
+          test -f "docs/releases/$GITHUB_REF_NAME.md"
+          cargo build --release --locked
+          test "$(target/release/simon-says --version)" = "simon-says ${GITHUB_REF_NAME#v}"
+          target/release/simon-says validate examples/data-report/workflow.toml
+          name="simon-says-$GITHUB_REF_NAME-x86_64-unknown-linux-gnu"
+          mkdir "$name"
+          cp target/release/simon-says LICENSE "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Stage the tagged release for publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="simon-says-$GITHUB_REF_NAME-x86_64-unknown-linux-gnu"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Simon Says $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" "$name.tar.gz" "$name.tar.gz.sha256"

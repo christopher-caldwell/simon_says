@@ -1,7 +1,7 @@
 //! Real-subprocess tests for read-only trace/watch and durable cancellation.
 //! A wrapper action is steered by files in a control directory instead of sleeps:
 //! it announces `started-<action>` and waits for `go-<action>` (or `go-all`).
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::Value;
 use std::{
     fs,

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::Value;
 use std::{
     fs,
@@ -22,6 +22,33 @@ fn git(repo: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
+const IGNORED_STOP: &str =
+    "managed worktree contains ignored or untracked files; preserve them and reconcile explicitly";
+/// Recreate the stop an earlier version recorded for ignored files. The fixture role left
+/// HEAD attached so the checkpoint failed; restore it and record the earlier reason.
+fn record_ignored_stop(run: &Path) {
+    let worktree = run.join("worktree");
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["checkout", "-q", "--detach"])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    for (name, key) in [
+        ("state.json", "state"),
+        ("actions/action-0/failure.json", ""),
+    ] {
+        let path = run.join(name);
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if key.is_empty() {
+            value["error"] = IGNORED_STOP.into();
+        } else {
+            value[key]["stop_reason"] = IGNORED_STOP.into();
+        }
+        fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+}
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     fixture_with_options(false, false, false, false, false)
 }
@@ -34,6 +61,16 @@ fn fixture_with_options(
     object_report: bool,
     direct: bool,
     uncommitted: bool,
+) -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+    fixture_with_conversation(invalid, filtered, object_report, direct, uncommitted, "")
+}
+fn fixture_with_conversation(
+    invalid: bool,
+    filtered: bool,
+    object_report: bool,
+    direct: bool,
+    uncommitted: bool,
+    conversation: &str,
 ) -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
@@ -65,7 +102,7 @@ fn fixture_with_options(
     if invalid {
         text = text.replace(
             "Path(path).write_text(json.dumps(expected, indent=2) + \"\\n\")",
-            "Path(path).write_text('{}\\n')",
+            "Path(path).write_text('{}\\n')\n        Path('input.json').write_text('{}')\n        subprocess.run(['git', 'add', '--', 'input.json'], check=True)",
         );
     }
     if uncommitted {
@@ -74,7 +111,7 @@ fn fixture_with_options(
     }
     let needle = "        output(packet, \"complete\", f\"Created {path} from the declared input.\", candidate=git(\"rev-parse\", \"HEAD\"))";
     assert_eq!(text.matches(needle).count(), 1);
-    let with_cache = text.replace(needle, &format!("        if stage == 'validate':\n            Path('target').mkdir(exist_ok=True)\n            Path('target/evidence').write_text('preserve')\n{needle}"));
+    let with_cache = text.replace(needle, &format!("        if stage == 'validate':\n            Path('target').mkdir(exist_ok=True)\n            Path('target/evidence').write_text('preserve')\n            subprocess.run(['git', 'checkout', '-qb', 'stray'], check=True)\n{needle}"));
     fs::write(
         script,
         if uncommitted {
@@ -95,19 +132,25 @@ fn fixture_with_options(
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "baseline"]);
     let run = tmp.path().join("run");
-    let output = cli(&[
+    let workflow = repo.join("workflow.toml");
+    let mut args = vec![
         "run",
-        repo.join("workflow.toml").to_str().unwrap(),
+        workflow.to_str().unwrap(),
         "--project",
         repo.to_str().unwrap(),
         "--run-dir",
         run.to_str().unwrap(),
-    ]);
+    ];
+    if !conversation.is_empty() {
+        args.extend(["--conversation", conversation]);
+    }
+    let output = cli(&args);
     assert!(
         !output.status.success(),
-        "fixture must stop at ignored output"
+        "fixture must stop before its checkpoint is accepted"
     );
     assert_eq!(state(&run)["state"]["status"], "running");
+    record_ignored_stop(&run);
     let candidate = git(&run.join("worktree"), &["rev-parse", "HEAD"]);
     (tmp, repo, run, candidate)
 }
@@ -235,6 +278,7 @@ fn older_direct_worker_packet_without_controller_checkpoint_can_be_adopted() {
         .unwrap()
         .remove("controller_checkpoint");
     packet.as_object_mut().unwrap().remove("prompt_revision");
+    packet["report_only"] = true.into();
     fs::write(&path, serde_json::to_vec_pretty(&packet).unwrap()).unwrap();
     let adopted = adopt(&run, "action-0", &candidate, true);
     assert!(
@@ -249,10 +293,10 @@ fn older_direct_worker_packet_without_controller_checkpoint_can_be_adopted() {
 fn adopts_verified_candidate_without_replaying_worker_and_survives_restart() {
     let (_tmp, _repo, run, candidate) = fixture();
     assert!(!adopt(&run, "action-0", &candidate, false).status.success());
-    assert!(
-        !adopt(&run, "action-0", &candidate, true).status.success(),
-        "ignored content must be preserved and reconciled first"
-    );
+    // A changed candidate is refused, leaving the check to be reconciled explicitly.
+    fs::write(run.join("worktree/unexpected"), "x").unwrap();
+    assert!(!adopt(&run, "action-0", &candidate, true).status.success());
+    fs::remove_file(run.join("worktree/unexpected")).unwrap();
     assert_eq!(state(&run)["state"]["status"], "adoption_checking");
     assert!(!cli(&["resume", run.to_str().unwrap()]).status.success());
     assert!(!cli(&[
@@ -361,7 +405,7 @@ fn forged_packet_or_changed_checkout_never_advances() {
     }
 }
 #[test]
-fn schema_invalid_candidate_is_not_adopted() {
+fn candidate_changing_a_frozen_file_is_not_adopted() {
     let (_tmp, _repo, run, candidate) = fixture_with_invalid_output(true);
     preserve(&run);
     assert!(!adopt(&run, "action-0", &candidate, true).status.success());
@@ -407,7 +451,6 @@ fn live_recorded_process_group_prevents_adoption() {
 #[test]
 fn legacy_packet_without_empty_scratch_environment_is_supported() {
     let (_tmp, _repo, run, candidate) = fixture();
-    preserve(&run);
     let path = run.join("actions/action-0/packet.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(value
@@ -542,4 +585,30 @@ fn structured_report_recovery_rejects_a_string_report() {
     assert!(!out.status.success());
     assert_eq!(state(&run)["state"]["status"], "running");
     assert!(!run.join("actions/action-1").exists());
+}
+
+#[test]
+fn adopts_with_conversation_on_or_off_and_refuses_a_tampered_setting() {
+    for (conversation, key) in [("on", "clarification"), ("off", "conversation")] {
+        for tamper in [false, true] {
+            let (_tmp, _repo, run, candidate) =
+                fixture_with_conversation(false, false, false, false, false, conversation);
+            preserve(&run);
+            let path = run.join("actions/action-0/packet.json");
+            let mut packet: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(!packet[key].is_null(), "{conversation}");
+            if tamper {
+                packet.as_object_mut().unwrap().remove(key);
+                fs::write(&path, serde_json::to_vec(&packet).unwrap()).unwrap();
+            }
+            let out = adopt(&run, "action-0", &candidate, true);
+            assert_eq!(
+                out.status.success(),
+                !tamper,
+                "{conversation}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(state(&run)["state"]["gate"] == "reviewer", !tamper);
+        }
+    }
 }

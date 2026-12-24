@@ -1,6 +1,6 @@
 # Scripted agents
 
-Runs the `draft` stage with no model: the Worker writes `result.json`, the Reviewer asks for changes, the Worker corrects it and the Reviewer passes. The workflow is unchanged from a live run.
+Runs the `draft` stage with no model: the Worker writes `result.json`, the Reviewer asks for changes, the Worker corrects it, the Reviewer passes, and the `check.py` command gate checks the file. The workflow is unchanged from a live run.
 
 ```sh
 git init -q proj && cp -r examples/agent-fixtures/. proj/ && git -C proj add . && git -C proj commit -qm base

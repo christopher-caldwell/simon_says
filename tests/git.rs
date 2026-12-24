@@ -25,6 +25,19 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     (d, repo, run)
 }
 #[test]
+fn lost_registration_is_detected_even_when_directory_identities_match() {
+    let (_d, repo, run) = fixture();
+    let w = Worktree::create(&repo, &run).unwrap();
+    let id = w.registration_id.as_ref().unwrap();
+    fs::remove_file(w.git_dir.join(format!("simon-{id}"))).unwrap();
+    let error = w.verify_owned().unwrap_err();
+    assert!(
+        error.to_string().contains("registration changed"),
+        "{error}"
+    );
+}
+
+#[test]
 fn clean_isolated_worktree_and_exact_candidates() {
     let (_d, repo, run) = fixture();
     let w = Worktree::create(&repo, &run).unwrap();
@@ -83,17 +96,10 @@ fn controller_checkpoint_preserves_ignored_files_and_accepts_new_staged_files() 
         if !ignored {
             command(&w.path, &["add", "extra"]);
         }
-        if ignored {
-            assert!(w.checkpoint_changes(&w.baseline).is_err());
-            assert_eq!(w.head().unwrap(), w.baseline);
-        } else {
-            let candidate = w.checkpoint_changes(&w.baseline).unwrap();
-            assert_ne!(candidate, w.baseline);
-            assert_eq!(
-                command(&w.path, &["show", &format!("{candidate}:extra")]),
-                "keep"
-            );
-        }
+        let candidate = w.checkpoint_changes(&w.baseline).unwrap();
+        assert_ne!(candidate, w.baseline);
+        let tracked = command(&w.path, &["ls-tree", "--name-only", &candidate]);
+        assert_eq!(tracked.lines().any(|name| name == extra), !ignored);
         assert_eq!(fs::read_to_string(w.path.join(extra)).unwrap(), "keep");
         assert_eq!(fs::read_to_string(repo.join("data")).unwrap(), "baseline");
     }
@@ -243,21 +249,28 @@ fn verifies_all_batches_of_tracked_files() {
 }
 
 #[test]
-fn managed_worktree_rejects_ignored_files_but_source_ignored_files_are_preserved() {
+fn ignored_files_stay_outside_checkpoints_and_survive_reset() {
     let (_tmp, repo, run) = fixture();
-    fs::write(repo.join(".gitignore"), "ignored.tmp\n").unwrap();
+    fs::write(repo.join(".gitignore"), "ignored.tmp\ncache/\n").unwrap();
     command(&repo, &["add", ".gitignore"]);
     command(&repo, &["commit", "-qm", "ignore local files"]);
     fs::write(repo.join("ignored.tmp"), "user-owned ignored data").unwrap();
     let w = Worktree::create(&repo, &run).unwrap();
     assert!(!w.path.join("ignored.tmp").exists());
+    fs::write(w.path.join("ignored.tmp"), "runtime data").unwrap();
+    fs::create_dir_all(w.path.join("cache/nested")).unwrap();
+    fs::write(w.path.join("cache/nested/data"), "cached").unwrap();
     w.verify_candidate(&w.baseline, &w.baseline).unwrap();
-    fs::write(w.path.join("ignored.tmp"), "unreviewed runtime data").unwrap();
-    assert!(
-        w.verify_candidate(&w.baseline, &w.baseline).is_err(),
-        "ignored content in an active worktree must not survive a verified checkpoint"
-    );
-    assert!(w.verify_clean().is_err());
+    fs::write(w.path.join("data"), "discard me").unwrap();
+    w.reset_to(&w.baseline).unwrap();
+    assert_eq!(fs::read_to_string(w.path.join("data")).unwrap(), "baseline");
+    assert!(w.path.join("cache/nested/data").exists());
+    assert!(w.path.join("ignored.tmp").exists());
+    // Nonignored untracked files would be adopted by a later checkpoint.
+    fs::write(w.path.join("stray"), "keep").unwrap();
+    assert!(w.verify_candidate(&w.baseline, &w.baseline).is_err());
+    assert!(w.reset_to(&w.baseline).is_err());
+    assert_eq!(fs::read_to_string(w.path.join("stray")).unwrap(), "keep");
     assert_eq!(
         fs::read_to_string(repo.join("ignored.tmp")).unwrap(),
         "user-owned ignored data"
@@ -265,19 +278,35 @@ fn managed_worktree_rejects_ignored_files_but_source_ignored_files_are_preserved
 }
 
 #[test]
-fn empty_ignored_directories_are_allowed_but_files_and_symlinks_are_not() {
-    let (_tmp, repo, run) = fixture();
-    fs::write(repo.join(".gitignore"), "cache/\n").unwrap();
-    command(&repo, &["add", ".gitignore"]);
-    command(&repo, &["commit", "-qm", "ignore cache"]);
-    let w = Worktree::create(&repo, &run).unwrap();
-    fs::create_dir_all(w.path.join("cache/nested")).unwrap();
-    w.verify_candidate(&w.baseline, &w.baseline).unwrap();
-    fs::write(w.path.join("cache/nested/data"), "not reviewed").unwrap();
-    assert!(w.verify_candidate(&w.baseline, &w.baseline).is_err());
-    fs::remove_file(w.path.join("cache/nested/data")).unwrap();
-    std::os::unix::fs::symlink("nested", w.path.join("cache/link")).unwrap();
-    assert!(w.verify_candidate(&w.baseline, &w.baseline).is_err());
+fn reset_refuses_to_overwrite_a_colliding_ignored_path() {
+    // Checkpoint tracks `dir/file`; each case puts different ignored content in its way.
+    for (ignore, other) in [
+        ("dir\n", "dir"),
+        ("dir/\n", "dir/file"),
+        ("dir/\n", "dir/file/nested"),
+        ("DIR\n", "DIR"),
+    ] {
+        let (_tmp, repo, run) = fixture();
+        fs::create_dir(repo.join("dir")).unwrap();
+        fs::write(repo.join("dir/file"), "tracked").unwrap();
+        command(&repo, &["add", "dir/file"]);
+        command(&repo, &["commit", "-qm", "tracked directory"]);
+        let w = Worktree::create(&repo, &run).unwrap();
+        // The action stops tracking the path, then writes ignored content there.
+        command(&w.path, &["rm", "-q", "dir/file"]);
+        fs::write(w.path.join(".gitignore"), ignore).unwrap();
+        command(&w.path, &["add", ".gitignore"]);
+        fs::create_dir_all(w.path.join(other).parent().unwrap()).unwrap();
+        fs::write(w.path.join(other), "unrelated").unwrap();
+        fs::write(w.path.join("data"), "dirty").unwrap();
+        let error = w.reset_to(&w.baseline).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("overwrite"),
+            "{other}: {error:#}"
+        );
+        assert_eq!(fs::read_to_string(w.path.join(other)).unwrap(), "unrelated");
+        assert_eq!(fs::read_to_string(w.path.join("data")).unwrap(), "dirty");
+    }
 }
 
 #[test]

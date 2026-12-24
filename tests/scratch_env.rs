@@ -3,13 +3,7 @@ use std::{fs, path::Path};
 
 fn template() -> (tempfile::TempDir, String) {
     let root = tempfile::tempdir().unwrap();
-    for name in [
-        "reviewer.md",
-        "unblocker.md",
-        "validate.md",
-        "report.md",
-        "report.schema.json",
-    ] {
+    for name in ["reviewer.md", "unblocker.md", "validate.md", "report.md"] {
         fs::copy(
             Path::new("examples/basic").join(name),
             root.path().join(name),
@@ -74,7 +68,7 @@ fn scratch_binding_rejects_symlink_components() {
     assert!(!outside.join("child").exists());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn controller_passes_distinct_recorded_scratch_paths_to_each_role() {
     use std::process::Command;

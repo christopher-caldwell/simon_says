@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 //! `run --agent-fixtures`: scripted native agents through the real controller, offline.
 use std::{
     fs,
@@ -141,14 +141,8 @@ fn example_runs_rejection_then_correction_with_no_live_provider() {
     assert!(o.status.success(), "{}", Env::stderr(&o));
     let t = e.trace();
     assert_eq!(t["state"]["status"], "complete");
-    assert_eq!(
-        (
-            t["state"]["stage_attempts"].as_u64(),
-            t["state"]["max_attempts"].as_u64()
-        ),
-        (Some(2), Some(2))
-    );
     assert_eq!(t["agent_fixtures"]["served"], 4);
+    assert_eq!(e.action(4, "packet.json")["role"], "gate");
     assert_eq!(e.action(0, "invocation.json")["adapter"], "fixture");
     assert_eq!(e.action(3, "invocation.json")["fixture"]["index"], 3);
     // The correction Worker received the scripted review feedback in the normal packet.
@@ -198,45 +192,37 @@ fn max_attempts_blocks_the_extra_dispatch() {
     assert!(!e.marker.exists());
 }
 
+const BLOCKED: &str =
+    r#"{"stage":"draft","gate":"worker","role":"writer","outcome":"blocked","report":""}"#;
+
 #[test]
-fn bad_scripted_result_is_rejected_and_resume_keeps_sequence_and_budget() {
+fn command_gate_blocks_a_bad_scripted_result() {
+    let e = setup(&file(&[worker("bad", BAD), reviewer("pass", "ok")]));
+    let _ = e.run(true);
+    let t = e.trace();
+    assert_eq!(t["state"]["status"], "stopped");
+    assert_eq!(t["state"]["stage"], "verify");
+    assert!(!e.marker.exists());
+}
+
+#[test]
+fn blocked_script_keeps_sequence_and_budget_across_reset() {
     let e = setup(&file(&[
-        worker("bad", BAD),
+        BLOCKED.into(),
         worker("good", GOOD),
         reviewer("pass", "ok"),
     ]));
-    let o = e.run(true);
-    assert!(!o.status.success());
-    assert!(
-        Env::stderr(&o).contains("violates schema"),
-        "{}",
-        Env::stderr(&o)
-    );
-    assert_eq!(e.trace()["state"]["status"], "running");
-    assert!(!e.run.join("actions/action-1").exists()); // reviewer never started
-                                                       // The source file can no longer change the run: it is frozen.
+    let _ = e.run(true);
+    assert_eq!(e.trace()["state"]["status"], "stopped");
+    // The source file can no longer change the run: it is frozen.
     fs::write(e.project.join("fixtures.json"), "not json").unwrap();
-    assert!(!e.resume().status.success()); // uncertain: no replay
+    assert!(!e.resume().status.success()); // stopped: no replay
     assert!(e.reset().status.success());
-    let t = e.trace();
-    assert_eq!(
-        (
-            t["state"]["stage_attempts"].as_u64(),
-            t["agent_fixtures"]["served"].as_u64()
-        ),
-        (Some(1), Some(1))
-    );
     let o = e.resume();
     assert!(o.status.success(), "{}", Env::stderr(&o));
     let t = e.trace();
     assert_eq!(t["state"]["status"], "complete");
-    assert_eq!(
-        (
-            t["state"]["stage_attempts"].as_u64(),
-            t["agent_fixtures"]["served"].as_u64()
-        ),
-        (Some(2), Some(3))
-    );
+    assert_eq!(t["agent_fixtures"]["served"], 3);
     // Response 0 was not served again after the reset: indexes follow action order.
     assert_eq!(e.action(0, "invocation.json")["fixture"]["index"], 0);
     assert_eq!(e.action(1, "invocation.json")["fixture"]["index"], 1);
@@ -246,17 +232,16 @@ fn bad_scripted_result_is_rejected_and_resume_keeps_sequence_and_budget() {
 #[test]
 fn reset_never_gives_back_a_spent_attempt() {
     let e = setup(&file(&[
-        worker("bad1", BAD),
-        worker("bad2", BAD),
+        BLOCKED.into(),
+        BLOCKED.into(),
         worker("good", GOOD),
         reviewer("pass", "ok"),
     ]));
-    assert!(!e.run(true).status.success());
+    let _ = e.run(true);
     assert!(e.reset().status.success());
-    assert!(!e.resume().status.success()); // second bad dispatch
+    let _ = e.resume(); // second dispatch
     assert!(e.reset().status.success());
-    let o = e.resume();
-    assert!(!o.status.success());
+    let _ = e.resume();
     let t = e.trace();
     assert_eq!(t["state"]["stop_reason"], "stage attempt budget exhausted");
     assert_eq!(t["agent_fixtures"]["served"], 2); // the third response was never used
@@ -297,8 +282,8 @@ fn unsupported_fixtures_are_rejected_before_a_run_exists() {
             "not supported for worker",
         ),
         (
-            r#"{"schema_version":1,"responses":[{"stage":"draft","gate":"worker","role":"writer","outcome":"complete","report":"x","writes":{"other.txt":"x"}}]}"#,
-            "not a declared output",
+            r#"{"schema_version":1,"responses":[{"stage":"draft","gate":"worker","role":"writer","outcome":"complete","report":"x","writes":{"instructions.md":"x"}}]}"#,
+            "is a frozen project file",
         ),
         (
             r#"{"schema_version":1,"responses":[{"stage":"draft","gate":"worker","role":"writer","outcome":"complete","report":"x","writes":{"../escape":"x"}}]}"#,
@@ -380,4 +365,15 @@ fn omitting_the_option_still_launches_the_native_provider() {
         e.marker.exists(),
         "without --agent-fixtures the native adapter must be used as before"
     );
+}
+
+#[test]
+fn command_gate_rejects_a_result_left_out_of_the_commit() {
+    let e = setup(&fs::read_to_string("examples/agent-fixtures/fixtures.json").unwrap());
+    fs::write(e.project.join(".gitignore"), "result.json\n").unwrap();
+    git(&e.project, &["add", ".gitignore"]);
+    git(&e.project, &["commit", "-qm", "ignore the result"]);
+    let out = e.run(true);
+    assert!(!out.status.success());
+    assert_eq!(e.trace()["state"]["status"], "stopped");
 }

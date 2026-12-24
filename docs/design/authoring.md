@@ -6,7 +6,7 @@ For current syntax and an executable example, use the [workflow authoring guide]
 
 1. User specifies the outcome and references existing tools/repository resources.
 2. Authoring model examines available contracts and asks only for decisions needed to avoid incompatible assumptions.
-3. Model drafts a template, role profiles, stage instructions, inputs/outputs, verifiers and acceptance criteria. It can choose inexpensive agents for routine steps and stronger models for judgment.
+3. Model drafts a template, role profiles, stage instructions, file names, command gates and acceptance criteria. It can choose inexpensive agents for routine steps and stronger models for judgment.
 4. `simon-says validate <template> --report` returns deterministic errors. The model iterates **before launch** until validation passes.
 5. User reviews the proposed intent and authorizes the run. Initialization snapshots the template and authority files, pins input/baseline Git identity, and records a durable run.
 6. Runtime uses only the frozen contract. When genuinely necessary, user changes result in a **new version/new run** (or an explicitly designed, separately validated amendment protocol after v0), never an in-place rewrite.
@@ -15,7 +15,7 @@ For current syntax and an executable example, use the [workflow authoring guide]
 
 User intent and approvals govern the author's design. The frozen template defines machine behavior after launch. Stage instructions explain *what the agent should accomplish*, but never override the contract's allowed outcome names, exact action identity, checkpoint rules, or other runtime invariants.
 
-A model that authored the workflow cannot silently loosen a schema because a Worker produced invalid output. A Worker cannot invent an unlisted stage. A Reviewer cannot alter the accepted inputs after seeing the results. The controller cannot invent a semantic PASS from a schema-valid file.
+A model that authored the workflow cannot silently loosen a command gate because a Worker produced invalid output. A Worker cannot invent an unlisted stage. A Reviewer cannot alter the accepted inputs after seeing the results. The controller cannot invent a semantic PASS from a schema-valid file.
 
 ## Profile contents
 

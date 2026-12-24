@@ -1,8 +1,44 @@
 # Simon Says
 
-Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints and declared outputs, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
+Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
-Simon currently supports macOS. This is an early runtime with open v0 acceptance work. [Implementation status](docs/implementation/status.md)
+Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.1.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
+
+## Install
+
+Simon needs Git. If you have Rust and Cargo, install the tagged release from any directory with one command.
+
+```sh
+cargo install --locked --git https://github.com/christopher-caldwell/simon_says.git --tag v0.1.0 simon-says
+```
+
+Run `simon-says --version` to check for `simon-says 0.1.0`. If you see an older version, `command -v simon-says` shows which copy your shell uses. Cargo normally installs to `~/.cargo/bin`. Make sure that directory is on your PATH ahead of any older copy.
+
+### Install without Rust
+
+Download the archive for your machine and its matching `.sha256` file from [the v0.1.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.1.0). In the download directory, run the block for your platform.
+
+**Linux x86-64 (GNU)**
+
+```sh
+sha256sum -c simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.1.0-x86_64-unknown-linux-gnu.tar.gz &&
+  mkdir -p "$HOME/.local/bin" &&
+  cp -i simon-says-v0.1.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
+```
+
+**macOS on Apple Silicon** (without Apple notarization)
+
+```sh
+shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.1.0-aarch64-apple-darwin.tar.gz &&
+  mkdir -p "$HOME/.local/bin" &&
+  cp -i simon-says-v0.1.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
+```
+
+Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+
+Install any commands or provider CLIs your workflow uses. The examples below use a source checkout.
 
 Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
 
@@ -29,6 +65,7 @@ To ask an agent to build one, give it access to this repository and replace the 
 - Pass a report directly between roles. [Report handoff example](examples/report-handoff/README.md)
 - Have three models ask questions, run code, and answer from a CSV file. [CSV example](examples/csv-questions/README.md)
 - Let a declared route dispatch a repair role and return to verification. [Model dispatch example](examples/model-dispatch/README.md)
+- Investigate one question several times independently. [Offline investigations](examples/investigations/README.md)
 - Coordinate workers on a single task. [Offline fan-out](examples/fanout-offline/README.md) · [Live team brief](examples/team-brief/README.md)
 
 Check a workflow's routes and bounds with `simon-says validate workflow.toml --report`, and test its intended paths with scripted responses using `simon-says scenario scenario.toml` ([scenario tests](docs/implementation/authoring-guide.md#preflight-and-scenario-tests)). Scenarios run no providers, commands or Git.

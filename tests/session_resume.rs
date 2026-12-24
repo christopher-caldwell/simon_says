@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 
 use serde_json::Value;
 use std::{
@@ -47,6 +47,7 @@ if worker:
     if os.environ.get('FAKE_IGNORED') == '1':
         pathlib.Path('target').mkdir(exist_ok=True)
         pathlib.Path('target/evidence').write_text('preserve')
+        subprocess.check_call(['git','checkout','-qb','stray'])
 else:
     head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
     first_round = p['stage'] == 'first' and json.loads(pathlib.Path('one.json').read_text())['round'] == 1
@@ -110,8 +111,6 @@ worker = "worker"
 reviewer = "review"
 unblocker = "stop"
 instructions = "instructions.md"
-inputs = ["input.json"]
-outputs = ["one.json"]
 on_pass = "second"
 max_review_cycles = {max_reviews}
 [stages.second]
@@ -119,8 +118,6 @@ worker = "worker"
 reviewer = "review"
 unblocker = "stop"
 instructions = "instructions.md"
-inputs = ["one.json"]
-outputs = ["two.json"]
 on_pass = "complete"
 max_review_cycles = 2
 "#
@@ -167,6 +164,34 @@ fn plan(run: &Path, n: usize) -> Value {
     .unwrap()
 }
 
+const IGNORED_STOP: &str =
+    "managed worktree contains ignored or untracked files; preserve them and reconcile explicitly";
+/// Recreate the stop an earlier version recorded for ignored files. The fixture role left
+/// HEAD attached so the checkpoint failed; restore it and record the earlier reason.
+fn record_ignored_stop(run: &Path) {
+    let worktree = run.join("worktree");
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["checkout", "-q", "--detach"])
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    for (name, key) in [
+        ("state.json", "state"),
+        ("actions/action-0/failure.json", ""),
+    ] {
+        let path = run.join(name);
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        if key.is_empty() {
+            value["error"] = IGNORED_STOP.into();
+        } else {
+            value[key]["stop_reason"] = IGNORED_STOP.into();
+        }
+        fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+}
+
 #[test]
 fn completed_codex_worker_can_be_adopted_only_with_intact_prompt_and_output() {
     for mode in ["current", "tamper", "legacy"] {
@@ -185,6 +210,7 @@ fn completed_codex_worker_can_be_adopted_only_with_intact_prompt_and_output() {
             .output()
             .unwrap();
         assert!(!result.status.success());
+        record_ignored_stop(&run_dir);
         let candidate = std::process::Command::new("git")
             .args([
                 "-C",

@@ -27,12 +27,11 @@ id = "prepared"                       # selectable by the operator
 source_stage = "prepare"              # parent stage whose accepted transition produced it
 target_stage = "collect"              # stage of this workflow that consumes it
 path = "prepared.json"                # same tracked path in the parent checkpoint and here
-schema = "prepared.schema.json"       # frozen draft-07 schema
 ```
 
-Load-time rules: unique ids and paths; the target stage exists and lists `path` in `inputs`; `path` is in `frozen_project_files`, so no stage can change reused evidence; `schema` is a frozen, valid draft-07 file. A workflow with a `[continuation]` table is started only by `continue create`; `run` refuses it.
+Load-time rules: unique ids and paths; the target stage exists; `path` is in `frozen_project_files`, so no stage can change reused evidence. The former `schema` entry is rejected; check the evidence with a command gate. A workflow with a `[continuation]` table is started only by `continue create`; `run` refuses it.
 
-Compatibility, checked against the parent when previewing: the parent workflow name matches; the parent source stage lists `path` as an output and declares an output schema that is **byte-identical** to the contract's schema; the evidence validates against that schema; and, if the parent source stage required approval, the parent state records an approval bound to that checkpoint, the parent's digest and the review action of the accepting transition (a stage visited repeatedly can share a commit).
+Compatibility, checked against the parent when previewing: the parent workflow name matches and the evidence is a tracked JSON file at the accepted checkpoint. If the parent source stage required approval, the parent state records an approval bound to that checkpoint, the parent's digest and the review action of the accepting transition (a stage visited repeatedly can share a commit).
 
 ## Provenance rules
 
@@ -62,15 +61,15 @@ Create recomputes everything under the parent's lock and refuses if any expected
 
 ## Lineage, interruption and retries
 
-The lineage (parent run ID and canonical directory, both digests, parent workflow, checkpoint, reason, context digest and each evidence file's path, schema, mode, blob ID, SHA-256 and size) is stored in the successor's snapshot and its digest. `status` shows it as `continuation`; `trace` prints it. Every action packet of the successor carries it, and the packet of a stage that consumes evidence also carries the verified content (`continuation_evidence`). Evidence is re-read from the checkpoint before each action, and the frozen-file check prevents later change.
+The lineage (parent run ID and canonical directory, both digests, parent workflow, checkpoint, reason, context digest and each evidence file's path, mode, blob ID, SHA-256 and size) is stored in the successor's snapshot and its digest. `status` shows it as `continuation`; `trace` prints it. Every action packet of the successor carries it, and the packet of a stage that consumes evidence also carries the verified content (`continuation_evidence`). Evidence is re-read from the checkpoint before each action, and the frozen-file check prevents later change.
 
 Creation uses the existing initialization records. The successor is first saved as `initializing` with a checkout intent whose baseline is the checkpoint and whose source HEAD is pinned. If creation stops there, the run cannot resume; `recover-init` completes it, after re-verifying that lineage, checkpoint and evidence blobs still agree (a mismatch is refused). Retrying `continue create` with an existing destination never replaces, rebinds or resumes it: it reports whether that run is this exact continuation (and, if `initializing`, to use `recover-init`) or a different run. Two simultaneous creations to one destination have exactly one winner. Several different successors from one parent are independent runs; Simon does not record them in the parent.
 
 ## Limits
 
-- macOS and the same-user trust boundary. Records are not cryptographically authenticated; checks catch accidents and inconsistent records, not a hostile process with your permissions.
-- The parent's state is trusted as the accepted record. Preview verifies Git objects, the schema and Git's recorded blob, not that the original action did the right thing.
-- No arbitrary stage graph mapping, partial stage completion, history replay, context changes or multi-checkpoint merge. Reused evidence must be JSON and at most 1 MiB, and the schema must match the parent's exactly.
+- Unix and the same-user trust boundary. Records are not cryptographically authenticated; checks catch accidents and inconsistent records, not a hostile process with your permissions.
+- The parent's state is trusted as the accepted record. Preview verifies Git objects and Git's recorded blob, not that the original action did the right thing.
+- No arbitrary stage graph mapping, partial stage completion, history replay, context changes or multi-checkpoint merge. Reused evidence must be JSON and at most 1 MiB.
 - `awaiting_approval` parents are refused rather than carried over.
 
 ## Example of restarting a collection stage
@@ -79,6 +78,6 @@ Suppose preparation wrote a structured plan and the next stage failed after subm
 
 1. Confirm the parent has stopped, its lock is free and its action processes have exited.
 2. Inspect `status` to identify the accepted commit and the stage that produced it.
-3. Set the continuation source to the preparation stage and the target to the corrected collection stage. Match the source schema exactly. Validate the template and test the intended route.
+3. Set the continuation source to the preparation stage and the target to the corrected collection stage. Validate the template and test the intended route.
 4. Check the reused evidence and remaining actions with `continue preview`, then use `continue create` with those values and a reason.
 5. Inspect the successor with `status` and `trace`, then `resume`. It needs its own approvals.

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(unix)]
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
@@ -120,60 +120,29 @@ print(json.dumps(response))
     assert!(dirty_run.join("worktree/untracked.txt").exists());
     assert!(!repo.join("untracked.txt").exists());
 
-    // A completed report can be adopted after preserving an ignored file,
-    // without replaying the already executed role.
+    // Ignored files stay outside the checkpoint and do not stop the handoff.
     fs::write(repo.join(".gitignore"), "target/\n").unwrap();
     fs::write(&script, source.replace("if p['stage'] == 'observe':", "if p['stage'] == 'observe':\n    os.makedirs('target', exist_ok=True)\n    open('target/evidence', 'w').write('preserve')")).unwrap();
     git(&repo, &["add", ".gitignore", "role.py"]);
     git(&repo, &["commit", "-qm", "fixture leaves ignored evidence"]);
-    let adopt_run = temp.path().join("adopt-run");
-    let stopped = Command::new(env!("CARGO_BIN_EXE_simon-says"))
+    let ignored_run = temp.path().join("ignored-run");
+    let completed = Command::new(env!("CARGO_BIN_EXE_simon-says"))
         .args([
             "run",
             repo.join("workflow.toml").to_str().unwrap(),
             "--project",
             repo.to_str().unwrap(),
             "--run-dir",
-            adopt_run.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(!stopped.status.success());
-    fs::rename(
-        adopt_run.join("worktree/target"),
-        adopt_run.join("actions/action-0/scratch/preserved"),
-    )
-    .unwrap();
-    let saved: Value =
-        serde_json::from_slice(&fs::read(adopt_run.join("state.json")).unwrap()).unwrap();
-    let candidate = saved["worktree"]["baseline"].as_str().unwrap();
-    let adopted = Command::new(env!("CARGO_BIN_EXE_simon-says"))
-        .args([
-            "adopt-worker",
-            adopt_run.to_str().unwrap(),
-            "--expected-action",
-            "action-0",
-            "--expected-candidate",
-            candidate,
-            "--acknowledge-external-effects",
+            ignored_run.to_str().unwrap(),
         ])
         .output()
         .unwrap();
     assert!(
-        adopted.status.success(),
+        completed.status.success(),
         "{}",
-        String::from_utf8_lossy(&adopted.stderr)
+        String::from_utf8_lossy(&completed.stderr)
     );
-    let resumed = Command::new(env!("CARGO_BIN_EXE_simon-says"))
-        .args(["resume", adopt_run.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        resumed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&resumed.stderr)
-    );
-    assert!(!adopt_run.join("actions/action-2").exists());
+    assert!(ignored_run.join("worktree/target/evidence").exists());
 }
 
 #[test]
@@ -255,7 +224,7 @@ if p['gate'] == 'unblocker':
     assert 'report_only' not in p and 'direct_handoff' not in p
     result = 'retry'
 elif not p['feedback']:
-    assert p['report_only']
+    assert p['direct_handoff'] and 'report_only' not in p
     result = 'blocked'
 else:
     result = 'complete'
