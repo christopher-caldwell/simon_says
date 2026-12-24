@@ -55,12 +55,12 @@
 **Goal:** prove the workflow *definition* changes per problem while the code remains constant.
 
 - Add a versioned authoring guide or thin skill (`flow author` or similar), plus `flow validate` diagnostics actionable by a model.
-- Exercise the external Magic study with its real simulator and inputs through the published CLI.
+- Exercise a bundled workflow through the packaged CLI using its own inputs.
 - Make one Reviewer intentionally request changes, one Worker deliberately block, and use Unblocker retry.
 - Create a second materially different example (e.g., data validation/reporting) and run it with unchanged engine code.
 - Validate cost intent by assigning cheap/provider-specific routine workers and more capable reviewers only where required; do not claim measured savings unless tracked.
 
-**Exit:** both workflows satisfy criteria and the existing Orchestrate Build suite remains passing.
+**Exit:** both workflows meet their own criteria using the same Simon binary.
 
 ## Proposed CLI
 

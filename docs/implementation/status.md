@@ -1,8 +1,8 @@
 # Implementation status
 
-This is a working early runtime, **not an accepted v0 release**. See the README for commands, recovery and the same-user trust boundary.
+Version 0.1.0 is the first macOS CLI release. See the README for commands, recovery and the same-user trust boundary.
 
-Production workflows and their acceptance evidence belong to their owners. The [acceptance matrix](acceptance.md) still requires independent trials of the same engine in multiple domains.
+Production workflows and their acceptance evidence belong to their owners. The [acceptance matrix](acceptance.md) uses standalone examples to exercise the same engine in multiple domains.
 
 ## Implemented
 

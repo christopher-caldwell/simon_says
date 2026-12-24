@@ -2,7 +2,25 @@
 
 Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
-Simon currently supports macOS. This is an early runtime with open v0 acceptance work. [Implementation status](docs/implementation/status.md)
+Simon supports macOS. See [release notes and migration guidance](docs/releases/v0.1.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
+
+## Install
+
+For Apple Silicon, download the archive and checksum from [GitHub Releases](https://github.com/christopher-caldwell/simon_says/releases). In the download directory, verify the archive before extracting it.
+
+```sh
+shasum -a 256 -c simon-says-v0.1.0-aarch64-apple-darwin.tar.gz.sha256
+tar -xzf simon-says-v0.1.0-aarch64-apple-darwin.tar.gz
+./simon-says-v0.1.0-aarch64-apple-darwin/simon-says --version
+```
+
+Place the executable in a directory on your PATH. The binary is not Apple-notarized. To build from source with Rust and Cargo, run
+
+```sh
+cargo install --locked --git https://github.com/christopher-caldwell/simon_says.git --tag v0.1.0 simon-says
+```
+
+Install Git and any commands or provider CLIs your workflow uses. The examples below use a source checkout.
 
 Keep working projects, their inputs and their run directories outside this repository. The CLI is also the interface for [independently packaged adapters](docs/decisions/0007-optional-host-bridge.md).
 

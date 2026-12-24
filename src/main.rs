@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Run local sequential workflows with durable action records"
+    about = "Run local workflows with durable action records and isolated participants"
 )]
 struct Cli {
     #[command(subcommand)]

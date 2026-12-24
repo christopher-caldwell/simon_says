@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and package the Apple Silicon CLI
+        run: |
+          test "$(uname -m)" = arm64
+          test -f "docs/releases/$GITHUB_REF_NAME.md"
+          cargo build --release --locked
+          test "$(target/release/simon-says --version)" = "simon-says ${GITHUB_REF_NAME#v}"
+          target/release/simon-says validate examples/data-report/workflow.toml
+          name="simon-says-$GITHUB_REF_NAME-aarch64-apple-darwin"
+          mkdir "$name"
+          cp target/release/simon-says LICENSE "$name/"
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Publish the verified tag and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="simon-says-$GITHUB_REF_NAME-aarch64-apple-darwin"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Simon Says $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" "$name.tar.gz" "$name.tar.gz.sha256"

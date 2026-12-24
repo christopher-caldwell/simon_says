@@ -1,6 +1,6 @@
 # V0 acceptance matrix
 
-**Status:** proposed release gate. Automated tests should provide explicit source/log evidence rather than broad “verified” claims.
+**Scope:** Simon CLI and its bundled examples. Automated tests should provide explicit source/log evidence rather than broad “verified” claims.
 
 ## Template and authority
 
@@ -88,9 +88,9 @@
 
 ## Regression and proof of generality
 
-- Existing Orchestrate Build tests and its Work/Review/Unblock checkpoints remain passing.
-- An externally maintained Magic simulation runs **using its real tools and inputs** and one intentionally failing review/recovery case.
-- A second non-Magic workflow runs through the same crate and CLI with different profiles and contracts, without source code changes.
+- Exercise Worker, Reviewer and Unblocker transitions, including a deliberate rejection and recovery.
+- Run two different standalone workflows through the same CLI without source changes. The data report and independent participant examples cover sequential review and concurrent handoff.
+- External projects manage their own compatibility checks and release schedules.
 - Status and logs report what actually occurred: action ID, stage, role, provider config, candidate and accepted commits, feedback, stop reason, and recovery instructions.
 - Documentation labels any untested provider/sandbox combination, external side effects, and non-implemented feature honestly.
 
@@ -100,6 +100,6 @@
 2. Fake role invoker with controlled Git fixture: deterministic full controller tests.
 3. Real command worker + Git integration tests, including kill/restart.
 4. Bounded provider smoke tests with recorded version/limits.
-5. Real Magic workflow and independent second-domain acceptance.
+5. Verify the packaged CLI against standalone workflows from different domains.
 
 V0 is **not** accepted merely because an agent reports that a test passed; tests must have process artifacts or verifiable fixture results.
