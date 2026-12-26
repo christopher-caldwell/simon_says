@@ -2,7 +2,7 @@
 
 Simon Says runs local workflows one stage at a time. A TOML file defines which commands or models do the work, what they receive and produce, and where each stage can go next. Simon freezes the definition for each run, checks Git checkpoints, and records what happened. A stage can hand work directly to the next role or use a Reviewer and an Unblocker as needed.
 
-Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.2.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
+Simon targets Linux and macOS. It uses Unix process groups and filesystem APIs. See [release notes and migration guidance](docs/releases/v0.3.0.md), [runtime limitations](docs/implementation/status.md) and the [MIT license](LICENSE).
 
 ## Install
 
@@ -16,24 +16,24 @@ Run `simon-says --version` to verify the installation. If you see an older versi
 
 ### Install without Rust
 
-Download the archive for your machine and its matching `.sha256` file from [the v0.2.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.2.0). In the download directory, run the block for your platform.
+Download the archive for your machine and its matching `.sha256` file from [the v0.3.0 release](https://github.com/christopher-caldwell/simon_says/releases/tag/v0.3.0). In the download directory, run the block for your platform.
 
 **Linux x86-64 (GNU)**
 
 ```sh
-sha256sum -c simon-says-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
-  tar -xzf simon-says-v0.2.0-x86_64-unknown-linux-gnu.tar.gz &&
+sha256sum -c simon-says-v0.3.0-x86_64-unknown-linux-gnu.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.3.0-x86_64-unknown-linux-gnu.tar.gz &&
   mkdir -p "$HOME/.local/bin" &&
-  cp -i simon-says-v0.2.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
+  cp -i simon-says-v0.3.0-x86_64-unknown-linux-gnu/simon-says "$HOME/.local/bin/"
 ```
 
 **macOS on Apple Silicon** (without Apple notarization)
 
 ```sh
-shasum -a 256 -c simon-says-v0.2.0-aarch64-apple-darwin.tar.gz.sha256 &&
-  tar -xzf simon-says-v0.2.0-aarch64-apple-darwin.tar.gz &&
+shasum -a 256 -c simon-says-v0.3.0-aarch64-apple-darwin.tar.gz.sha256 &&
+  tar -xzf simon-says-v0.3.0-aarch64-apple-darwin.tar.gz &&
   mkdir -p "$HOME/.local/bin" &&
-  cp -i simon-says-v0.2.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
+  cp -i simon-says-v0.3.0-aarch64-apple-darwin/simon-says "$HOME/.local/bin/"
 ```
 
 Run `~/.local/bin/simon-says --version` to verify the install. If `simon-says` is unavailable by name, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
@@ -71,6 +71,45 @@ simon-says validate /path/to/workflow.toml
 simon-says run /path/to/workflow.toml --project /path/to/project --run-dir /path/to/new-run
 simon-says status /path/to/new-run
 ```
+
+## Open a workspace in your browser
+
+Run `simon-says ui` from a workspace root, or pass its path. The browser UI requires Python 3.11+ as `python3` on PATH. Use `simon-says --version` to check that you have 0.3.0 or later.
+
+```text
+my-project/
+  simon.toml
+  workflows/
+    review/          # Git project with workflow.toml
+    team-brief/      # Another independent Git project
+```
+
+Give `simon.toml` a display name.
+
+```toml
+[workspace]
+label = "My project"
+```
+
+Use `workflows = "."` under `[workspace]` if the workflow projects already sit directly in the root. Simon looks one level deep at startup, ignores hidden and linked folders, and never searches parent directories. The inventory may be empty. Reopen after adding workflows or fixing a validation error.
+
+```sh
+simon-says ui
+simon-says ui /path/to/my-project
+simon-says ui /path/to/saved-run
+```
+
+Choose **New run**, select a trusted workflow, enter the task and choose **Start run**. Workflows execute programs with your user permissions. **Runs** shows this workspace’s recent launches. Select a step, inspect its history or use **Play** to replay recorded actions. **Answer and resume** submits a pending clarification and continues that run. **Review changes** shows the checkpoint before **Approve and continue**. Approval can immediately execute more work. Use the CLI for recovery and other operator decisions.
+
+One or more saved run directories open read-only, without a workspace or host. Matching older launches in the standard Simon storage are also available read-only. No chat is needed. Simon prints a private loopback link and opens the browser unless you add `--no-open`. Keep the link private. Ctrl-C stops the viewer and leaves execution alone.
+
+Runs live outside workflow projects under `~/Library/Application Support/Simon/workspaces/` on macOS or `~/.local/share/simon/workspaces/` on Linux. The canonical workspace path determines the storage key. Moving the workspace changes that key. Use **Run folder** to find a saved run before moving.
+
+A compatible Smaller Talk bridge opened at the same root uses the same inventory and storage. You can attach a step from a browser launch without automatically sending its activity to chat. Launch from the connected panel for chat notifications and targeted chat replies. An explicit legacy bridge configuration still uses its own storage and routing.
+
+### Viewer checks
+
+Run `python3 -B ui/test_progress.py` and `node --test ui/test_graph.cjs ui/test_fan.cjs` from this checkout. The bridge’s `test_ui_workspace.py` exercises both modes with a temporary workspace.
 
 ## Write a workflow
 

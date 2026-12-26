@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 mod guide;
 mod skills;
+mod ui;
 
 #[derive(Parser)]
 #[command(
@@ -17,6 +18,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open a local workflow workspace or watch saved runs read-only.
+    Ui(ui::Ui),
     /// Print the embedded Markdown index or a guide for this CLI version.
     Guide {
         topic: Option<String>,
@@ -362,6 +365,7 @@ fn request(args: &ContinueArgs) -> simon_says::continuation::Request<'_> {
 }
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Ui(args) => args.run()?,
         Command::Skills { action } => action.run()?,
         Command::Guide { topic, subtopic } => guide::print(topic.as_deref(), subtopic.as_deref())?,
         Command::Validate { template, report } => {

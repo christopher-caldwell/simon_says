@@ -15,4 +15,6 @@ Choose the command that matches your task. Each prints Markdown for this version
 
 Reuse the workflow when only the task or data changes. Put the new request in run context and supply inputs in the project. For an existing run, start with `simon-says trace RUN_DIR` before taking action.
 
+Run `simon-says ui` from a workspace with `simon.toml` and `workflows/` to start and follow workflows in a local browser (Python 3.11+). Pass a saved run directory for read-only viewing. Use `--no-open` to print the private link only.
+
 Simon tracks execution and Git checkpoints. Workflow authors define acceptance criteria and the gates that check them.
